@@ -1,0 +1,239 @@
+#include "navigation.h"
+#include "app_config.h"
+#include "pose_motion.h"
+#include <math.h>
+#include <string.h>
+#define PI 3.14159265358979323846f
+#include "wheel_start.h"
+volatile uint32_t test_result[47];
+volatile float test_values[16];
+volatile uint32_t test_done;
+static NavScan scan;
+/* Unequal rectangle gives non-symmetric ray geometry for ICP regression. */
+static void room(NavPose actual,NavPose estimate,uint32_t tick,bool refine_pose){
+ memset(&scan,0,sizeof scan);scan.pose=estimate;scan.tick=tick;
+ for(int a=0;a<360;a++){
+  float h=actual.h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
+  float cx=cosf(h),sy=sinf(h),d=10;
+  float x=actual.x+cosf(actual.h)*LIDAR_X_M-sinf(actual.h)*LIDAR_Y_M;
+ float y=actual.y+sinf(actual.h)*LIDAR_X_M+cosf(actual.h)*LIDAR_Y_M;
+  if(cx>.0001f)d=fminf(d,(2.5f-x)/cx);else if(cx<-.0001f)d=fminf(d,(-.4f-x)/cx);
+  if(sy>.0001f)d=fminf(d,(2.0f-y)/sy);else if(sy<-.0001f)d=fminf(d,(-.4f-y)/sy);
+  if(d>.08f&&d<LIDAR_MAX_M)scan.mm[a]=(uint16_t)(d*1000);
+ }
+ nav_scan(&scan,refine_pose);
+}
+/* Last reported sectors at the first fault 64 in each of the two stationary
+   starts, maze_logs/20261202-182414-622821.txt. Each composite spans 0.5 s. */
+static const uint16_t floor_scans[2][NAV_SCAN_POINTS]={
+ {
+  87, 80, 77, 94, 54, 77, 92, 89, 67, 1536,
+  1636, 1761, 1881, 1539, 951, 939, 863, 863, 808, 1472,
+  1752, 876, 2659, 2551, 3114, 9682, 1598, 8725, 1599, 7222,
+  1973, 7867, 8337, 8713, 8062, 7575, 7252, 6929, 6661, 6482,
+  6311, 6183, 6105, 56, 11880, 11876, 11934, 12039, 12547, 12795,
+  13100, 8680, 9259, 7843, 7603, 8337, 8729, 9167, 53, 59,
+  12979, 62, 61, 56, 57, 62, 66, 76, 68, 76,
+  76, 81, 3534, 3033, 2602, 2288, 2241, 2194, 2016, 1897,
+  1786, 1460, 1405, 72, 75, 94, 79, 64, 76, 97
+ },
+ {
+  86, 77, 78, 88, 53, 73, 91, 90, 64, 1530,
+  1643, 1768, 1885, 1006, 948, 946, 905, 1494, 1477, 944,
+  1756, 1821, 2660, 1490, 1555, 1486, 1494, 8498, 2149, 7222,
+  1973, 7855, 8319, 8711, 8073, 7587, 7261, 6936, 6665, 6455,
+  6317, 6185, 6091, 63, 11870, 11873, 11930, 12052, 12195, 12780,
+  13139, 8701, 9301, 7805, 7581, 8303, 8726, 9241, 52, 69,
+  12986, 60, 73, 74, 64, 62, 65, 78, 71, 76,
+  77, 79, 3589, 2976, 2620, 2301, 2255, 2207, 2023, 1886,
+  1792, 1462, 1396, 74, 76, 93, 78, 65, 78, 99
+ }
+};
+static bool floor_start(unsigned trial,bool external_wall){
+ NavPose home={.35f,.35f,PI/2};
+ nav_reset();
+ memset(&scan,0,sizeof scan);
+ scan.pose=home;
+ for(unsigned i=0;i<NAV_SCAN_POINTS;i++)scan.mm[i*4]=floor_scans[trial][i];
+ if(external_wall){
+  for(unsigned a=168;a<=192;a+=4)scan.mm[a]=150;
+ }
+ for(unsigned i=1;i<=6;i++){
+  scan.tick=i*100;
+  nav_scan(&scan,false);
+ }
+ nav_start(home,1.75f,2.45f,scan.tick);
+ nav_step(home,scan.tick,MAX_SPEED_MPS);
+ return nav_active() && (nav_status.v!=0 || nav_status.w!=0);
+}
+void run_tests(void){
+ test_result[0]=nav_selftest();
+ nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);
+ test_result[1]=nav_status.scans!=1||nav_status.known<100||nav_status.correction_valid;
+ room((NavPose){0,0,0},(NavPose){.04f,-.02f,.02f},200,true);
+ test_values[0]=nav_status.correction_x;test_values[1]=nav_status.correction_y;test_values[2]=nav_status.correction_h;
+ test_result[2]=!nav_status.correction_valid||fabsf(nav_status.correction_x+.04f)>.025f||fabsf(nav_status.correction_y-.02f)>.025f||fabsf(nav_status.correction_h+.02f)>.025f;
+ /* More than one scan must strengthen endpoint evidence into obstacles. */
+ room((NavPose){0,0,0},(NavPose){0,0,0},300,true);
+ test_result[3]=nav_status.occupied<15;
+ test_result[4]=!nav_start((NavPose){0,0,0},1,1,300);
+ test_result[5]=nav_start((NavPose){0,0,0},1,1,300); /* No duplicate mission. */
+ nav_step((NavPose){0,0,0},1000,.1f);
+ test_result[6]=nav_status.v!=0||nav_status.w!=0; /* Stale scan => zero velocity. */
+ nav_step((NavPose){0,0,0},400,.1f);
+ test_values[3]=nav_status.v;test_values[4]=nav_status.w;
+ test_result[7]=!isfinite(nav_status.v)||!isfinite(nav_status.w)||fabsf(nav_status.w)>MAX_OMEGA_RADPS+.01f;
+ nav_stop();test_result[8]=nav_active()||nav_status.v!=0||nav_status.w!=0;
+ /* Return is actual navigation to home, not a pose reset. */
+ nav_return(500);room((NavPose){.5f,.5f,0},(NavPose){.5f,.5f,0},600,true);
+ nav_step((NavPose){.5f,.5f,0},600,.1f);test_result[9]=nav_status.state!=NAV_RETURN;
+ nav_step((NavPose){0,0,0},650,.1f);test_result[10]=nav_status.state!=NAV_DONE||nav_status.return_ms!=150;
+ /* Complete mission state transition including automatic return trigger. */
+ nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);nav_start((NavPose){0,0,0},1,0,100);
+ room((NavPose){1,0,0},(NavPose){1,0,0},200,true);nav_step((NavPose){1,0,0},200,.1f);
+ test_result[11]=nav_status.state!=NAV_AT_EXIT||nav_status.exit_ms!=100;
+ room((NavPose){1,0,0},(NavPose){1,0,0},1300,true);nav_step((NavPose){1,0,0},1300,.1f);
+ test_result[12]=nav_status.state!=NAV_RETURN;
+ nav_step((NavPose){0,0,0},1350,.1f);test_result[13]=nav_status.state!=NAV_DONE;
+ /* A failed scan must not refresh data age. */
+ uint32_t age=nav_status.scan_tick;memset(&scan,0,sizeof scan);scan.tick=1500;nav_scan(&scan,true);
+ test_result[14]=nav_status.scan_tick!=age;
+ /* Map extent rejection and dynamic obstacle invalidation. */
+ float wx,wy;memset(nav_map,-10,sizeof nav_map);
+ test_result[15]=nav_plan((NavPose){-1,0,0},0,0,false,&wx,&wy);
+ test_result[16]=!nav_plan((NavPose){0,0,0},2,2,false,&wx,&wy);
+ int obstacle=(int)((.0f-NAV_MIN_Y)/NAV_RES)*NAV_W+(int)((.0f-NAV_MIN_X)/NAV_RES);nav_map[obstacle]=30;
+ test_result[17]=nav_plan((NavPose){0,0,0},2,2,false,&wx,&wy);
+ /* A clear straight corridor permits full cruise in both mission directions. */
+ NavPose start={0,0,0},turnaround={1,0,PI};
+ nav_reset();room(start,start,100,true);memset(nav_map,-10,sizeof nav_map);
+ nav_start(start,1,0,100);nav_step(start,100,MAX_SPEED_MPS);
+ test_result[18]=fabsf(nav_status.v-.28f)>.0001f;
+ nav_return(200);room(turnaround,turnaround,200,true);memset(nav_map,-10,sizeof nav_map);
+ nav_step(turnaround,200,MAX_SPEED_MPS);
+ test_result[19]=fabsf(nav_status.v-.28f)>.0001f;
+ /* Changed stationary scans may update the map but must not steer the pose. */
+ NavPose shifted={.04f,-.02f,.02f};
+ nav_reset();room(start,start,100,false);room(shifted,start,200,false);
+ test_result[20]=nav_status.correction_valid||nav_status.icp_ok||nav_status.icp_rejected||
+     nav_status.revision!=2||nav_status.scan_tick!=200||nav_status.known<100;
+ room(shifted,shifted,300,true);
+ test_result[21]=!nav_status.correction_valid||nav_status.icp_ok!=1;
+ room(shifted,start,400,false);
+ test_result[22]=nav_status.correction_valid||nav_status.icp_ok!=1||nav_status.scan_tick!=400;
+ /* The exact heading update used by the control loop. */
+ IdleTurn turn={0};
+ test_result[23]=heading_increment(&turn,0,0,(.025f)/.01f,.01f,true,false,false)!=0;
+ test_result[24]=fabsf(heading_increment(&turn,0,0,(.02f)/.01f,.01f,true,true,false)-.019f)>.000001f;
+ test_result[25]=fabsf(heading_increment(&turn,-.001f,.001f,(.02f)/.01f,.01f,true,false,false)
+                        -(.019f+.05f*.002f/WHEEL_BASE_M))>.000001f;
+ test_result[26]=fabsf(heading_increment(&turn,0,.001f,(.02f)/.01f,.01f,false,false,true)-.001f/WHEEL_BASE_M)>.000001f;
+ test_result[27]=heading_increment(&turn,0,0,(.02f)/.01f,.01f,true,false,true)!=.02f;
+ test_result[28]=wheels_moving(0,0)||wheels_moving(.012f,-.014f)||
+                 !wheels_moving(-.015f,0)||!wheels_moving(0,.02f);
+ IdleTurn still={0};float angle=0;
+ for(int i=0;i<3000;i++)angle+=heading_increment(&still,0,0,(i%2?.008f:-.008f),.01f,true,false,false);
+ test_result[23]|=angle!=0;
+ for(int sign=-1;sign<=1;sign+=2){
+  still=(IdleTurn){0};angle=0;
+  for(int i=0;i<100;i++)angle+=heading_increment(&still,0,0,sign*PI/2,.01f,true,false,false);
+  test_result[23]|=fabsf(angle-sign*PI/2)>.0001f;
+  test_result[23]|=heading_increment(&still,0,0,.007f,.01f,true,false,false)!=0;
+ }
+ still=(IdleTurn){0};
+ for(int i=0;i<20;i++)test_result[23]|=heading_increment(&still,0,0,(i%2?.9f:-.9f),.01f,true,false,false)!=0;
+ /* Unknown exit: from home pick a reachable frontier, then use mapped home. */
+ nav_reset();room(start,start,100,false);
+ memset(nav_map,0,sizeof nav_map);
+ for(int y=4;y<12;y++)for(int x=4;x<19;x++)nav_map[y*NAV_W+x]=-10;
+ test_result[29]=!nav_explore(start,100);
+ nav_step(start,150,MAX_SPEED_MPS);
+ test_result[30]=nav_status.state!=NAV_EXPLORE||!nav_status.path_cells||
+                 (nav_status.v==0&&nav_status.w==0);
+ test_result[31]=!nav_return(500)||nav_status.exit_ms!=400;
+ room(start,start,540,false);
+ nav_step(start,550,MAX_SPEED_MPS);
+ test_result[31]|=nav_status.state!=NAV_DONE||nav_status.return_ms!=50;
+ test_result[32]=!floor_start(0,false);
+ test_result[33]=!floor_start(1,false);
+ test_result[34]=floor_start(0,true);
+ test_result[35]=floor_start(1,true);
+ WheelStart kick={0};
+ test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,5649,.08f,0,.5f)!=.5f ||
+                 maze_start_duty(&kick,5650,.08f,0,.1f)!=.1f ||
+                 maze_start_duty(&kick,7300,.08f,0,.1f)!=.1f;
+ test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f)!=.12f ||
+                 maze_start_duty(&kick,7400,.08f,0,.1f)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7410,0,0,0)!=0;
+ test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f)!=-MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7510,-.07f,-.025f,-.18f)!=-.18f;
+ /* The final field log contained frontier targets west of x=0. */
+ nav_reset_maze();
+ memset(nav_map,-10,sizeof nav_map);
+ NavPose field_start={.35f,.35f,PI/2};
+ test_result[39]=nav_plan(field_start,-.175f,1.505f,false,&wx,&wy)||
+                 !nav_plan(field_start,.35f,2.45f,false,&wx,&wy);
+ memset(nav_map,0,sizeof nav_map);
+ for(int y=9;y<=32;y++)for(int x=9;x<=15;x++)nav_map[y*NAV_W+x]=-10;
+ nav_start(field_start,.35f,2.45f,100);
+ test_result[40]=!nav_plan(field_start,.35f,2.45f,true,&wx,&wy)||
+                 nav_status.goal_y<1.7f||wy<=field_start.y;
+ /* Propagating an in-place turn with the right encoder must not translate the axle. */
+ test_result[41]=fabsf(axle_travel_from_right(WHEEL_BASE_M*.1f,.2f))>1e-6f||
+                 fabsf(axle_travel_from_right(-.04f,0)+.04f)>1e-6f;
+ nav_reset_maze();
+ room(field_start,field_start,100,false);
+ NavPose offset={field_start.x+.04f,field_start.y-.02f,field_start.h+.02f};
+ room(field_start,offset,200,true);
+ test_result[42]=!nav_status.correction_valid||nav_status.correction_x>=0||
+                 fabsf(nav_status.correction_x)>.025f||fabsf(nav_status.correction_h)>.01f;
+ /* Repeat with the fused pose: convergence should continue against the same reference. */
+ offset.x+=nav_status.correction_x;offset.y+=nav_status.correction_y;offset.h+=nav_status.correction_h;
+ room(field_start,offset,300,true);
+ test_result[43]=!nav_status.correction_valid||nav_status.correction_x>=-.002f;
+ /* Start region of the last rolling grid at fault 64 (21:51 session).
+    From the start, every adjacent unknown cell is beyond the wall margin. */
+ static const char start_region[][21]={
+  "11001001111111111220",
+  "11100111111111111200",
+  "11110111111111111220",
+  "11110111111111112220",
+  "11111111111111112200",
+  "11111111111111122000",
+  "11111111111111220000",
+  "11111111111111111200",
+  "11111111111011111120",
+  "11111111111211112220",
+  "11111111111111112000",
+  "11111111111122211000",
+  "11111111111222222200",
+  "11111111111200000000",
+  "11111111111110000000",
+  "11111111111110000000",
+  "11111111111111000000",
+  "11222111111111100000",
+  "11102221111111100000",
+  "11000001111111110000",
+  "11000001111111111000"
+ };
+ nav_reset_maze();
+ NavPose logged={.354f,.362f,1.150f};
+ room(logged,logged,100,false);
+ memset(nav_map,0,sizeof nav_map);
+ for(unsigned y=0;y<sizeof(start_region)/sizeof(start_region[0]);y++){
+  for(unsigned x=0;x<20;x++){
+   char v=start_region[y][x];
+   nav_map[(y+6)*NAV_W+x+6]=v=='1'?-10:v=='2'?20:0;
+  }
+ }
+ nav_start(logged,.35f,2.45f,100);
+ test_result[44]=nav_plan(logged,.35f,2.45f,false,&wx,&wy)||
+                 !nav_plan(logged,.35f,2.45f,true,&wx,&wy)||
+                 wy<=logged.y||nav_status.goal_y<.8f;
+ nav_step(logged,100,MAX_SPEED_MPS);
+ test_result[45]=!nav_active()||(!nav_status.v&&!nav_status.w);
+ nav_map[12*NAV_W+12]=30;
+ test_result[46]=nav_plan(logged,.35f,2.45f,true,&wx,&wy);
+ test_done=0x50415353;
+}

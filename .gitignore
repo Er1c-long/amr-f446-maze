@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+Debug/
+.metadata/
+maze_logs/
+/maze-*.txt
+/bench-*.txt
+/ground-*.txt
+/baseline-*.txt

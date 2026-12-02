@@ -1,0 +1,11 @@
+﻿time_ms,produced,retrieved,waiting,occupancy,rejected
+0,1,S1@0,,0,
+20,2,,S2,1,
+40,3,,S2 S3,2,
+60,4,S2@47,S3 S4,2,
+80,5,,S3 S4 S5,3,
+100,6,S3@94,S4 S5 S6,3,
+120,7,,S4 S5 S6 S7,4,
+140,8,,S4 S5 S6 S7 S8,5,
+160,9,S4@141,S5 S6 S7 S8 S9,5,
+180,10,,S5 S6 S7 S8 S9 S10,6,

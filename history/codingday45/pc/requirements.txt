@@ -1,0 +1,10 @@
+pyserial>=3.5,<4
+winrt-runtime>=4.2,<5
+winrt-Windows.Foundation==4!10.0.28000.2957
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+winrt-Windows.Devices.Bluetooth==4!10.0.28000.2957
+winrt-Windows.Devices.Bluetooth.Rfcomm==4!10.0.28000.2957
+winrt-Windows.Devices.Enumeration==4!10.0.28000.2957
+winrt-Windows.Networking==4!10.0.28000.2957
+winrt-Windows.Networking.Sockets==4!10.0.28000.2957
+winrt-Windows.Storage.Streams==4!10.0.28000.2957

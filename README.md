@@ -1,0 +1,58 @@
+# F446 自主往返迷宫小车
+
+组员从仓库根目录开始。当前开发基线是 2026-12-02 的迷宫固件和蓝牙图形监控。历史版本在 `history/`。
+
+## 第一次接手
+
+1. 在 Windows 安装 Git、带 Tk 的 Python 3、STM32CubeIDE。克隆本仓库，打开 PowerShell，执行下列命令。监控窗口会尝试连接 COM5，若本机分配了其他端口，填入 HC-04 出站串口后点击「连接」。
+2. 先静置车身，看界面在线、故障 0、IMU 和雷达计数持续增长。左图是板载估算轨迹与占据栅格，右图以雷达为中心，车头朝上。
+3. 正式已知路线为格子 (0,1) → (2,3) → (0,1)。把驱动轮轴中点放在起点格中心，车头朝地图 +Y，再点「对齐起点（停车）」。每格 0.70 m，格号 (x,y) 对应中心 ((x+0.5)×0.70, (y+0.5)×0.70) 米。例如 (0,0) 应回读 (0.350,0.350) 米。
+4. 起点回读正确、场地就绪后，由现场人员点击「开始自动往返」。车端执行导航。保留当次 `maze_logs/` 文件，记录实物到达位置、往返用时与是否碰墙。考核另有现场指定起终点的一轮。
+
+```powershell
+git clone https://github.com/Er1c-long/amr-f446-maze.git
+cd amr-f446-maze
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python maze_monitor.pyw
+```
+
+## 代码与实物对照
+
+| 文件或目录 | 用途 |
+|---|---|
+| `firmware/Core/Src/board.c` | 板级接口、电机和传感器接线。实物照片在 `docs/wiring/` |
+| `firmware/Core/Src/app.c` | 控制任务、位姿、串口命令、故障和电机保护 |
+| `firmware/Core/Src/navigation.c` | 雷达匹配、占据栅格、路径规划与往返状态切换 |
+| `maze_monitor.pyw`、`static_check.py` | 迷宫 GUI、串口帧解析。终端入口为 `maze_trial.py` |
+| `prebuilt/` | 本次迷宫 HEX 和 SHA-256。与发布源码独立重编译所得 HEX 逐字节一致 |
+| `tests/` | ARM 导航仿真、台架脚本的串口模拟测试及报告 |
+| `history/straight/` | 地面直行验证时的源代码和现场工具 |
+| `history/codingday45/` | CodingDay 4.5 固件、PC 监控、六人 Word 讲稿和验收流程 |
+| `docs/history/` | 按日期保存的早期接手说明，引用的是当时的目录和进度；当前入口见本页 |
+| `evidence/` | 直行、轮向和迷宫实测。maze 子目录保存 24 份按时间命名的原始 GUI 遥测，用 7-Zip 打开 .txt.gz |
+
+现场已确认蓝板 5 V 接白板 CN7-6，JP5 跳帽连接中间针与 E5V；雷达红黑供电线接蓝板，A01 一侧为左轮。最近一次外供加 ST-LINK 操作记录为断电取下 JP1、JP5 在 E5V、先上外部稳压 5 V、LD3 亮后接 USB。改接线前先断电。历史材料中的早期电源配置对应早期实物。
+
+## 构建与校验
+
+CubeIDE 通过 File → Import → Existing Projects into Workspace 选择根目录下的 `firmware`。命令行复现使用 Windows Arm GNU 14.3.1；先把 CubeIDE 插件中的 GNU tools/bin 加到 PATH，再在仓库根目录运行：
+
+```powershell
+$gccBin = Split-Path (Get-Command arm-none-eabi-gcc.exe).Source
+.\.venv\Scripts\python firmware/build.py --toolchain $gccBin
+Get-FileHash firmware/build/CodingDay45.hex,prebuilt/maze-f446.hex
+.\.venv\Scripts\python -m pip install -r requirements-test.txt
+.\.venv\Scripts\python tests/emulate_navigation.py --toolchain $gccBin
+.\.venv\Scripts\python -m unittest discover -s tests -p test_turn_serial.py
+```
+
+烧录入口为 STM32CubeProgrammer。两轮架空后选择 ST-LINK / SWD，连接 F446RE，选择 Intel HEX 文件，执行写入并勾选校验。开发时使用本次构建的 HEX，需要回到本次快照时使用 prebuilt 下的 HEX。
+
+## 现场进度与下一项
+
+- 直行、左右轮方向和双轮倒车已有现场观察。一次 (0,0) → (0,3) 试跑中，现场观察车停在出口格中心附近，屏幕估算轨迹出现明显横向偏移。正式已知和随机坐标的完整计时往返仍待现场验证。
+- 本次重跑 47 项 ARM 导航检查、7 项串口脚本测试均通过。最新保存的 GUI 日志 `20261202-231849-048171` 包含故障 64，末段 P 帧为故障 1，最后有 TX STOP。故障位 1 对应 IMU，8 对应堵转保护，64 对应障碍或导航受阻；须用各次日志的命令与当时的 P/N 帧定位原因。
+- 组员先核对停车对齐后箭头、坐标和按钮，再复测 (0,0) → (0,3) → (0,0)，同时记下车轴在地面的实际位置。回到起点并停车后再记作往返完成。保留急停、障碍与传感器保护。
+- 两人并行改动可分别用分支。例如 `git switch -c field/maze-localization`，提交后执行 `git push -u origin HEAD`，通过 Pull Request 合并。两台电脑使用各自的出站串口。
+

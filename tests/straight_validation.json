@@ -1,0 +1,30 @@
+{
+  "host_navigation": "29/29 checks passed on host GCC",
+  "host_straight": "Straight controller direction, speed bounds and kinematic perturbation checks passed.",
+  "app_c_host_syntax": true,
+  "serial_simulation": [
+    "normal",
+    "command_rejected",
+    "imu_not_ready",
+    "lidar_stalled",
+    "automatic_stop_missing",
+    "mcu_fault",
+    "operator_cancel"
+  ],
+  "arm_build_performed_here": false,
+  "hardware_test_performed": false,
+  "baseline_field_measurement": {
+    "forward_m": 0.6,
+    "right_m": 0.1
+  },
+  "baseline_telemetry": {
+    "forward_m": 0.5948,
+    "right_m": 0.081,
+    "maximum_right_heading_change_deg": 8.82,
+    "last_second_left_mm_s": 251.7,
+    "last_second_right_mm_s": 259.0
+  },
+  "new_command": "TEST STRAIGHT",
+  "command_id": 13,
+  "duration_ms": 2500
+}
