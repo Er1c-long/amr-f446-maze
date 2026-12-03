@@ -6,6 +6,7 @@
 #include "app_config.h"
 
 #define DECK_CENTER_X_M (-.025f)
+#define FRONT_MASK_RADIUS_MM 100
 #define REAR_MASK_RADIUS_MM 150
 
 /* Distance from the offset lidar to the measured inscribed deck ellipse for
@@ -98,7 +99,7 @@ static inline bool lidar_self_echo(unsigned angle, uint16_t mm)
     if (mm > REAR_MASK_RADIUS_MM + fabsf(ox) + fabsf(oy)) return false;
     float h = LIDAR_YAW_RAD + LIDAR_ANGLE_SIGN*angle*.01745329252f;
     float forward = ox + mm*cosf(h), left = oy + mm*sinf(h);
-    return forward <= .0001f &&
-           forward*forward + left*left <= REAR_MASK_RADIUS_MM*REAR_MASK_RADIUS_MM + .01f;
+    float radius = forward <= .0001f ? REAR_MASK_RADIUS_MM : FRONT_MASK_RADIUS_MM;
+    return forward*forward + left*left <= radius*radius + .01f;
 }
 #endif

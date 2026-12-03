@@ -12,7 +12,7 @@ static const struct {
 };
 
 /* Final state, diagnostic, and counts of translation and rotation commands. */
-unsigned replay_result[4][4];
+unsigned replay_result[5][4];
 
 static void replay(unsigned run, bool add_wall, unsigned *result)
 {
@@ -34,7 +34,7 @@ static void replay(unsigned run, bool add_wall, unsigned *result)
             scan.tick = tick;
             nav_scan(&scan, false);
             if (samples[i].offset_ms >= 0 && !started)
-                started = nav_start(pose, .35f, run==3 ? 1.75f : 2.45f, tick);
+                started = nav_start(pose, .35f, run>=3 ? 1.75f : 2.45f, tick);
             if (started) {
                 nav_step(pose, tick, .28f);
                 if (nav_status.v > 0) ++result[2];
@@ -60,10 +60,20 @@ static bool deck_map_regression(void)
         nav_map[middle-2*sign]=40;     /* Straddles the curved boundary. */
         nav_scan(&scan,false);
         if(nav_map[middle-sign]>0 || nav_map[middle-2*sign]<8)return false;
+        /* Move deck centre 2 cm forward: the entire forward neighbouring
+           cell now fits within 10 cm. The next cell contains exterior space. */
+        scan.pose.x+=sign*.02f;
+        nav_reset();
+        nav_map[middle+sign]=40;
+        nav_map[middle+2*sign]=40;
+        nav_scan(&scan,false);
+        if(nav_map[middle+sign]>0 || nav_map[middle+2*sign]<8)return false;
     }
     /* Raw 0 is rear: the laser is 50 mm forward of the deck centre. */
     return lidar_self_echo(0,200) && !lidar_self_echo(0,201)
         && lidar_self_echo(36,165) && lidar_self_echo(324,165)
+        && lidar_self_echo(90,86) && lidar_self_echo(270,86)
+        && !lidar_self_echo(90,90) && !lidar_self_echo(270,90)
         && !lidar_self_echo(90,140)
         && !lidar_self_echo(180,150);
 }
@@ -75,7 +85,9 @@ int footprint_regression(void)
     replay(2, true, replay_result[2]);
     replay(3, false, replay_result[3]);
     bool left_rear_clear = nav_map[10*NAV_W+10]<8;
-    return !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
+    replay(4, false, replay_result[4]);
+    bool outside_front_mask = nav_map[13*NAV_W+11]>=8;
+    return !outside_front_mask || !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
         || !(replay_result[0][2] || replay_result[0][3])
         || !(replay_result[1][2] || replay_result[1][3])
         || replay_result[0][0] == NAV_BLOCKED || replay_result[1][0] == NAV_BLOCKED
