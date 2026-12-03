@@ -13,7 +13,7 @@
       2,
       0,
       30,
-      30
+      0
     ],
     "second_start": [
       1,
@@ -31,7 +31,7 @@
       2,
       0,
       30,
-      30
+      0
     ],
     "dec03_front_cable_start": [
       6,
@@ -58,6 +58,11 @@
     "drive_reason": 0,
     "forward_frames_after_12s": 90,
     "sample_cell_occupied": 0
+  },
+  "left_start_replay": {
+    "moving_first_3s": 30,
+    "moving": 115,
+    "total": 170
   },
   "hardware_validated": false
 }

@@ -88,6 +88,10 @@ static const MovingFrame failed_drive[] = {
 static const MovingFrame completed_drive[] = {
 #include "third_outbound_replay.inc"
 };
+static const MovingFrame left_start[] = {
+#include "left_start_replay.inc"
+};
+unsigned left_start_commands[3]; /* moving in first 3s, moving overall, total frames */
 static void replay_moving_cable(const MovingFrame *frames, unsigned count, unsigned *result)
 {
     nav_reset_maze();
@@ -104,6 +108,13 @@ static void replay_moving_cable(const MovingFrame *frames, unsigned count, unsig
                 started=nav_start(pose,.35f,1.75f,tick);
             if (started) {
                 nav_step(pose,tick,.28f);
+                if (frames==left_start) {
+                    left_start_commands[2]++;
+                    if (nav_status.v>0) {
+                        left_start_commands[1]++;
+                        if (frames[i].ms<3000) left_start_commands[0]++;
+                    }
+                }
                 if (frames[i].ms>=12000 && nav_status.v>0) result[2]++;
             }
         }
@@ -115,6 +126,8 @@ static void replay_moving_cable(const MovingFrame *frames, unsigned count, unsig
 
 int footprint_regression(void)
 {
+    unsigned left_result[4]={0};
+    replay_moving_cable(left_start,sizeof left_start/sizeof left_start[0],left_result);
     replay_moving_cable(failed_drive,sizeof failed_drive/sizeof failed_drive[0],moving_replay_result);
     replay_moving_cable(completed_drive,sizeof completed_drive/sizeof completed_drive[0],third_replay_result);
     replay(1, false, replay_result[0]);

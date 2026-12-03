@@ -287,6 +287,12 @@ void run_tests(void){
  NavPose arc={.7f,.7f,-PI/4};
  nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49]=nav_status.v<=0 || nav_status.v>MAX_SPEED_MPS*.25f || nav_status.w<=0;
+ test_result[49]=nav_status.v<=0 || nav_status.v>MAX_SPEED_MPS*.5f || nav_status.w<=0;
+ arc.h=-PI/2;nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ test_result[49] |= nav_status.v>MAX_SPEED_MPS*.25f || nav_status.w<=0;
+ arc.h=PI;nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ test_result[49] |= nav_status.v!=0;
  test_done=0x50415353;
 }

@@ -49,6 +49,8 @@ report = {
     'third_outbound_replay': dict(zip(
         ['final_state','drive_reason','forward_frames_after_12s','sample_cell_occupied'],
         struct.unpack('<4I', uc.mem_read(symbols['third_replay_result'],16)))),
+    'left_start_replay': dict(zip(
+        ['moving_first_3s','moving','total'], struct.unpack('<3I',uc.mem_read(symbols['left_start_commands'],12)))),
     'hardware_validated': False
 }
 print(json.dumps(report, indent=2))

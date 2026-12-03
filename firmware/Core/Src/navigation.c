@@ -317,22 +317,32 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  }
  float wx=0,wy=0;bool ok=nav_plan(p,gx,gy,seeking_frontier,&wx,&wy);
  if(!ok&&!seeking_frontier){ok=nav_plan(p,gx,gy,true,&wx,&wy);nav_status.state=NAV_EXPLORE;}
- else if(ok&&!seeking_frontier)nav_status.state=NAV_TO_EXIT;
+ else if(ok&&!seeking_frontier){
+  nav_status.state=NAV_TO_EXIT;
+  /* A visible adjacent course centre is a stable steering target. A* still
+     supplies the lookahead when an occupied or unknown cell cuts the line. */
+  if(course_next<course_count && linefree(cell(p.x,p.y),cell(gx,gy))){wx=gx;wy=gy;}
+ }
  if(!ok){nav_status.drive_reason=WAIT_PATH;if(++blocked_runs>=30)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,MAX_SPEED_MPS);
- /* Try a slower motion only if the original speeds gave no forward solution.
-    Every speed passes the same map, swept footprint and braking checks. */
+ /* Allow progressively tighter arcs when the route turns away. Limit turn
+    radius as well as speed so a near-right-angle start stays close to its cell. */
+ float angle=fabsf(error);
+ float turn_limit=angle<=.55f ? limit : angle<=1.05f ? limit*.5f :
+                  angle<=1.60f ? limit*.25f : 0.0f;
  const float speeds[]={0.0f,limit*.5f,limit,limit*.25f};
  for(unsigned vi=0;vi<4;vi++){
-  if(vi==3 && (nav_status.v>0 || fabsf(error)>1.05f))break;
+  if(vi==3 && nav_status.v>0)break;
+  if(speeds[vi]>turn_limit)continue;
   for(int wi=-4;wi<=4;wi++){
   float v=speeds[vi],w=wi*MAX_OMEGA_RADPS/4,clear=0;
   /* For a moderate heading change, allow a slow arc only when it
      reduces heading error and passes the same swept-footprint checks. */
-  if(fabsf(error)>.55f && v>0 && (vi!=3 || w*error<=0))continue;
+  if(angle>.55f && v>0 &&
+     (w*error<=0 || v>fabsf(w)*(angle<=1.05f ? .24f : .12f)))continue;
   if(!candidate(p,v,w,&clear))continue;
   float remaining=fabsf(wrap(error-w*.6f));float quality=2*v-1.2f*remaining+.05f*fminf(clear,1.0f)-.02f*fabsf(w);
   if(quality>best){best=quality;nav_status.v=v;nav_status.w=w;}
