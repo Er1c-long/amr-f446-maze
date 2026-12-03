@@ -32,7 +32,7 @@ def execute(name):
     return uc.reg_read(UC_ARM_REG_R0)
 
 execute('run_tests')
-checks = struct.unpack('<49I', uc.mem_read(symbols['test_result'], 196))
+checks = struct.unpack('<50I', uc.mem_read(symbols['test_result'], 200))
 done = struct.unpack('<I', uc.mem_read(symbols['test_done'], 4))[0]
 replay_error = execute('footprint_regression')
 rows = list(struct.iter_unpack('<4I', uc.mem_read(symbols['replay_result'], 96)))
@@ -43,6 +43,12 @@ report = {
     'replay_columns': ['final_state','drive_reason','forward_commands','turn_commands'],
     'runs': dict(zip(['first_start','second_start','second_with_150mm_wall','dec03_170219_start','dec03_front_cable_start','dec03_180002_parked'],rows)),
     'replay_passed': replay_error == 0,
+    'moving_cable_replay': dict(zip(
+        ['final_state','drive_reason','forward_frames_after_12s','near_cell_occupied'],
+        struct.unpack('<4I', uc.mem_read(symbols['moving_replay_result'],16)))),
+    'third_outbound_replay': dict(zip(
+        ['final_state','drive_reason','forward_frames_after_12s','sample_cell_occupied'],
+        struct.unpack('<4I', uc.mem_read(symbols['third_replay_result'],16)))),
     'hardware_validated': False
 }
 print(json.dumps(report, indent=2))

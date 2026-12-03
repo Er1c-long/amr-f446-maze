@@ -5,7 +5,7 @@
 #include <string.h>
 #define PI 3.14159265358979323846f
 #include "wheel_start.h"
-volatile uint32_t test_result[49];
+volatile uint32_t test_result[50];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -277,6 +277,16 @@ void run_tests(void){
      maze_start_duty(&pivot,350,-.087f,0,-.20f,true)!=-.20f ||
      maze_start_duty(&pivot,1500,-.087f,0,-.20f,true)!=-.20f ||
      maze_start_duty(&pivot,1510,0,0,0,true)!=0;
+ /* Right wheel changes from reversing to forward at the final left pivot.
+    Wait for coast-down, boost in the requested direction, release on motion. */
+ test_result[47] |= maze_start_duty(&pivot,2000,.087f,-.09f,.1f,true)!=.1f ||
+                    maze_start_duty(&pivot,2100,.087f,0,.1f,true)!=MOTOR_KICK_DUTY ||
+                    maze_start_duty(&pivot,2250,.087f,0,.1f,true)!=RIGHT_PIVOT_ASSIST_DUTY ||
+                    maze_start_duty(&pivot,2260,.087f,.02f,.1f,true)!=.1f;
  test_result[48]=!reverse_corner_without_scans();
+ NavPose arc={.7f,.7f,-PI/4};
+ nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ test_result[49]=nav_status.v<=0 || nav_status.v>MAX_SPEED_MPS*.25f || nav_status.w<=0;
  test_done=0x50415353;
 }

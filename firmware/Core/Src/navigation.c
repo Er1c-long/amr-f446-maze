@@ -327,10 +327,12 @@ void nav_step(NavPose p,uint32_t tick,float limit){
     Every speed passes the same map, swept footprint and braking checks. */
  const float speeds[]={0.0f,limit*.5f,limit,limit*.25f};
  for(unsigned vi=0;vi<4;vi++){
-  if(vi==3 && (nav_status.v>0 || fabsf(error)>.55f))break;
+  if(vi==3 && (nav_status.v>0 || fabsf(error)>1.05f))break;
   for(int wi=-4;wi<=4;wi++){
   float v=speeds[vi],w=wi*MAX_OMEGA_RADPS/4,clear=0;
-  if(fabsf(error)>.55f&&v>0)continue;
+  /* For a moderate heading change, allow a slow arc only when it
+     reduces heading error and passes the same swept-footprint checks. */
+  if(fabsf(error)>.55f && v>0 && (vi!=3 || w*error<=0))continue;
   if(!candidate(p,v,w,&clear))continue;
   float remaining=fabsf(wrap(error-w*.6f));float quality=2*v-1.2f*remaining+.05f*fminf(clear,1.0f)-.02f*fabsf(w);
   if(quality>best){best=quality;nav_status.v=v;nav_status.w=w;}

@@ -89,40 +89,78 @@ static const EchoBand cable_echo_mm[360] = {
     [180] = {43, 73},
 };
 
-/* Parked at HOME, log 20261203-180002-310974. Only angle/range pairs
-   hitting the identified front-left cable cell, plus 4 mm repeatability. */
-static const EchoBand front_left_cable_mm[167 - 134 + 1] = {
-    [134 - 134] = {66, 101},
-    [135 - 134] = {78, 102},
-    [136 - 134] = {78, 104},
-    [137 - 134] = {75, 104},
-    [138 - 134] = {77, 108},
-    [139 - 134] = {79, 108},
-    [140 - 134] = {77, 110},
-    [141 - 134] = {90, 109},
-    [142 - 134] = {82, 113},
-    [143 - 134] = {70, 120},
-    [144 - 134] = {61, 119},
-    [148 - 134] = {72, 103},
-    [149 - 134] = {69, 106},
-    [150 - 134] = {63, 118},
-    [151 - 134] = {63, 122},
-    [152 - 134] = {64, 118},
-    [153 - 134] = {62, 110},
-    [154 - 134] = {65, 124},
-    [155 - 134] = {67, 114},
-    [156 - 134] = {76, 128},
-    [157 - 134] = {65, 120},
-    [158 - 134] = {83, 121},
-    [159 - 134] = {75, 105},
-    [160 - 134] = {94, 118},
-    [161 - 134] = {88, 121},
-    [162 - 134] = {87, 115},
-    [163 - 134] = {78, 110},
-    [164 - 134] = {81, 111},
-    [165 - 134] = {88, 115},
-    [166 - 134] = {84, 121},
-    [167 - 134] = {91, 111},
+/* Dec 3 field logs from 18:00 through 18:19. Parked cable hits plus short returns
+   recurring at the same angle across >=300 mm of travel in a single run.
+   Each supported bin has its own range and 4 mm measurement tolerance. */
+#define CABLE_FIRST_DEG 112
+#define CABLE_LAST_DEG 190
+static const EchoBand front_left_cable_mm[CABLE_LAST_DEG - CABLE_FIRST_DEG + 1] = {
+    [112 - CABLE_FIRST_DEG] = {71, 88},
+    [114 - CABLE_FIRST_DEG] = {73, 89},
+    [127 - CABLE_FIRST_DEG] = {62, 103},
+    [128 - CABLE_FIRST_DEG] = {62, 96},
+    [129 - CABLE_FIRST_DEG] = {61, 89},
+    [130 - CABLE_FIRST_DEG] = {61, 107},
+    [131 - CABLE_FIRST_DEG] = {60, 102},
+    [132 - CABLE_FIRST_DEG] = {60, 100},
+    [133 - CABLE_FIRST_DEG] = {60, 97},
+    [134 - CABLE_FIRST_DEG] = {59, 106},
+    [135 - CABLE_FIRST_DEG] = {78, 109},
+    [136 - CABLE_FIRST_DEG] = {78, 104},
+    [137 - CABLE_FIRST_DEG] = {75, 104},
+    [138 - CABLE_FIRST_DEG] = {76, 108},
+    [139 - CABLE_FIRST_DEG] = {79, 108},
+    [140 - CABLE_FIRST_DEG] = {77, 115},
+    [141 - CABLE_FIRST_DEG] = {90, 109},
+    [142 - CABLE_FIRST_DEG] = {82, 113},
+    [143 - CABLE_FIRST_DEG] = {56, 120},
+    [144 - CABLE_FIRST_DEG] = {56, 119},
+    [145 - CABLE_FIRST_DEG] = {77, 119},
+    [146 - CABLE_FIRST_DEG] = {82, 112},
+    [147 - CABLE_FIRST_DEG] = {74, 105},
+    [148 - CABLE_FIRST_DEG] = {55, 111},
+    [149 - CABLE_FIRST_DEG] = {55, 108},
+    [150 - CABLE_FIRST_DEG] = {55, 118},
+    [151 - CABLE_FIRST_DEG] = {55, 122},
+    [152 - CABLE_FIRST_DEG] = {54, 118},
+    [153 - CABLE_FIRST_DEG] = {54, 114},
+    [154 - CABLE_FIRST_DEG] = {54, 124},
+    [155 - CABLE_FIRST_DEG] = {54, 119},
+    [156 - CABLE_FIRST_DEG] = {76, 128},
+    [157 - CABLE_FIRST_DEG] = {53, 120},
+    [158 - CABLE_FIRST_DEG] = {83, 121},
+    [159 - CABLE_FIRST_DEG] = {75, 111},
+    [160 - CABLE_FIRST_DEG] = {94, 118},
+    [161 - CABLE_FIRST_DEG] = {88, 121},
+    [162 - CABLE_FIRST_DEG] = {87, 115},
+    [163 - CABLE_FIRST_DEG] = {78, 110},
+    [164 - CABLE_FIRST_DEG] = {81, 111},
+    [165 - CABLE_FIRST_DEG] = {88, 115},
+    [166 - CABLE_FIRST_DEG] = {84, 121},
+    [167 - CABLE_FIRST_DEG] = {90, 129},
+    [168 - CABLE_FIRST_DEG] = {87, 106},
+    [169 - CABLE_FIRST_DEG] = {85, 115},
+    [170 - CABLE_FIRST_DEG] = {82, 122},
+    [171 - CABLE_FIRST_DEG] = {88, 129},
+    [172 - CABLE_FIRST_DEG] = {80, 107},
+    [173 - CABLE_FIRST_DEG] = {82, 106},
+    [174 - CABLE_FIRST_DEG] = {79, 119},
+    [175 - CABLE_FIRST_DEG] = {78, 96},
+    [176 - CABLE_FIRST_DEG] = {76, 96},
+    [177 - CABLE_FIRST_DEG] = {81, 101},
+    [178 - CABLE_FIRST_DEG] = {52, 97},
+    [179 - CABLE_FIRST_DEG] = {69, 110},
+    [180 - CABLE_FIRST_DEG] = {70, 101},
+    [181 - CABLE_FIRST_DEG] = {52, 93},
+    [182 - CABLE_FIRST_DEG] = {52, 108},
+    [183 - CABLE_FIRST_DEG] = {53, 106},
+    [184 - CABLE_FIRST_DEG] = {53, 107},
+    [185 - CABLE_FIRST_DEG] = {52, 103},
+    [186 - CABLE_FIRST_DEG] = {52, 110},
+    [187 - CABLE_FIRST_DEG] = {52, 95},
+    [188 - CABLE_FIRST_DEG] = {52, 116},
+    [189 - CABLE_FIRST_DEG] = {52, 119},
+    [190 - CABLE_FIRST_DEG] = {53, 93},
 };
 
 static inline bool lidar_self_echo(unsigned angle, uint16_t mm)
@@ -130,8 +168,8 @@ static inline bool lidar_self_echo(unsigned angle, uint16_t mm)
     EchoBand band = cable_echo_mm[angle];
     if (mm <= deck_limit_mm[angle] ||
         (band.high && mm >= band.low && mm <= band.high)) return true;
-    if (angle >= 134 && angle <= 167) {
-        EchoBand cable = front_left_cable_mm[angle - 134];
+    if (angle >= CABLE_FIRST_DEG && angle <= CABLE_LAST_DEG) {
+        EchoBand cable = front_left_cable_mm[angle - CABLE_FIRST_DEG];
         if (cable.high && mm >= cable.low && mm <= cable.high) return true;
     }
     /* Offset from deck centre to lidar, in body axes (forward, left). */

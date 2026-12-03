@@ -15,7 +15,7 @@ typedef struct {
    that remains stalled cannot renew its window by continuing to request motion. */
 static inline float maze_start_duty(WheelStart *state, uint32_t now,
                                     float target, float speed, float duty,
-                                    bool reverse_pivot_assist)
+                                    bool right_pivot_assist)
 {
     if (fabsf(target) <= .025f || fabsf(speed) >= .015f) {
         state->direction = 0;
@@ -30,7 +30,7 @@ static inline float maze_start_duty(WheelStart *state, uint32_t now,
     uint32_t elapsed = now - state->started_ms;
     if (elapsed >= MOTOR_KICK_MS) return duty;
     float floor_duty = MOTOR_KICK_DUTY;
-    if (reverse_pivot_assist && direction < 0 && fabsf(speed) < .003f &&
+    if (right_pivot_assist && fabsf(speed) < .003f &&
         elapsed >= RIGHT_PIVOT_ASSIST_DELAY_MS) {
         floor_duty = RIGHT_PIVOT_ASSIST_DUTY;
     }

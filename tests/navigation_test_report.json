@@ -1,6 +1,6 @@
 {
   "completed": true,
-  "navigation_checks": 49,
+  "navigation_checks": 50,
   "failed": [],
   "replay_columns": [
     "final_state",
@@ -30,8 +30,8 @@
     "dec03_170219_start": [
       2,
       0,
-      20,
-      20
+      30,
+      30
     ],
     "dec03_front_cable_start": [
       6,
@@ -47,5 +47,17 @@
     ]
   },
   "replay_passed": true,
+  "moving_cable_replay": {
+    "final_state": 1,
+    "drive_reason": 2,
+    "forward_frames_after_12s": 35,
+    "near_cell_occupied": 1
+  },
+  "third_outbound_replay": {
+    "final_state": 2,
+    "drive_reason": 0,
+    "forward_frames_after_12s": 90,
+    "sample_cell_occupied": 0
+  },
   "hardware_validated": false
 }

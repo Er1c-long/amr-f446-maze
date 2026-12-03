@@ -78,8 +78,45 @@ static bool deck_map_regression(void)
         && !lidar_self_echo(180,150);
 }
 
+/* Feed the recorded pose throughout the drive, including the pose where
+   fault 64 latched. The board reported its pose roughly every 50 ms. */
+unsigned moving_replay_result[4], third_replay_result[4];
+typedef struct { int ms, x_mm, y_mm, h_mrad; uint16_t mm[90]; } MovingFrame;
+static const MovingFrame failed_drive[] = {
+#include "moving_cable_replay.inc"
+};
+static const MovingFrame completed_drive[] = {
+#include "third_outbound_replay.inc"
+};
+static void replay_moving_cable(const MovingFrame *frames, unsigned count, unsigned *result)
+{
+    nav_reset_maze();
+    bool started=false;
+    for (unsigned i=0; i<count; i++) {
+        NavPose pose={frames[i].x_mm*.001f,frames[i].y_mm*.001f,frames[i].h_mrad*.001f};
+        NavScan scan={.pose=pose};
+        for (unsigned j=0;j<90;j++) scan.mm[j*4]=frames[i].mm[j];
+        for (unsigned k=0;k<5;k++) {
+            uint32_t tick=1000+i*500+k*100;
+            scan.tick=tick;
+            nav_scan(&scan,false);
+            if (!started && frames[i].ms>=0)
+                started=nav_start(pose,.35f,1.75f,tick);
+            if (started) {
+                nav_step(pose,tick,.28f);
+                if (frames[i].ms>=12000 && nav_status.v>0) result[2]++;
+            }
+        }
+    }
+    result[0]=nav_status.state;
+    result[1]=nav_status.drive_reason;
+    result[3]=nav_map[23*NAV_W+12]>=8;
+}
+
 int footprint_regression(void)
 {
+    replay_moving_cable(failed_drive,sizeof failed_drive/sizeof failed_drive[0],moving_replay_result);
+    replay_moving_cable(completed_drive,sizeof completed_drive/sizeof completed_drive[0],third_replay_result);
     replay(1, false, replay_result[0]);
     replay(2, false, replay_result[1]);
     replay(2, true, replay_result[2]);
@@ -91,7 +128,7 @@ int footprint_regression(void)
     bool wall_present = false;
     for (int i=0; i<NAV_CELLS; ++i)
         if (i%NAV_W>=24 && nav_map[i]>=8) wall_present=true;
-    return !cable_clear || !wall_present || !lidar_self_echo(152,100)
+    return moving_replay_result[2]==0 || third_replay_result[2]<54 || !cable_clear || !wall_present || !lidar_self_echo(152,100)
         || lidar_self_echo(152,125) || lidar_self_echo(208,100) || !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
         || !(replay_result[0][2] || replay_result[0][3])
         || !(replay_result[1][2] || replay_result[1][3])
