@@ -6,7 +6,7 @@
 #include <string.h>
 #define PI 3.14159265358979323846f
 #include "wheel_start.h"
-volatile uint32_t test_result[51];
+volatile uint32_t test_result[52];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -288,10 +288,10 @@ void run_tests(void){
  NavPose arc={.35f,.35f,-PI/4};
  nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49]=nav_status.v<=0 || nav_status.v>.18f || nav_status.w<=0;
+ test_result[49]=nav_status.v<=0 || nav_status.v>NAV_ARC_MAX_MPS || nav_status.w<=0;
  arc.h=-PI/2;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49] |= nav_status.v<=0 || nav_status.v>.10f || nav_status.w<=0;
+ test_result[49] |= nav_status.v<=0 || nav_status.v>NAV_TIGHT_ARC_MAX_MPS || nav_status.w<=0;
  arc.h=PI;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
  test_result[49] |= nav_status.v!=0;
@@ -305,5 +305,21 @@ void run_tests(void){
  test_result[50] |= hops!=5 || route[0]!=1;
  hops=course_path(0,11,PI/2,route);
  test_result[50] |= hops!=5 || route[0]!=5;
+ /* Only a fresh, aligned, mapped straight can use the high-speed profile. */
+ NavPose east={.35f,.35f,0};
+ nav_reset_maze();room(east,east,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(east,1.05f,.35f,100);
+ nav_step(east,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[51]=nav_status.v>NAV_MANEUVER_MAX_MPS;
+ room(east,east,200,false);
+ nav_step(east,200,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v<=NAV_MANEUVER_MAX_MPS || nav_status.v>NAV_OUTBOUND_MAX_MPS || nav_status.w!=0;
+ nav_step(east,400,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
+ /* A live return inside the straight stopping corridor revokes cruise even
+    before repeated hits can mark that endpoint occupied in the map. */
+ scan.mm[180]=350;scan.tick=450;nav_scan(&scan,false);
+ nav_step(east,450,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
  test_done=0x50415353;
 }

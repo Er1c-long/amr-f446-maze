@@ -688,7 +688,7 @@ static void control_task(void *arg){
      w=mode==BENCH_SPIN?bench_turn_direction*TURN_TEST_MAX_OMEGA:turn_rate;
     }
    }
-   else if(autonomous){v=m.v;w=m.w;if(m.epoch!=stop_epoch||sample_age(m.tick)>350){v=w=0;if(sample_age(m.tick)>1000)fail(F_TIMING);}}
+   else if(autonomous){v=m.v;w=m.w;if(m.epoch!=stop_epoch||sample_age(m.tick)>NAV_COMMAND_TIMEOUT_MS){v=w=0;if(sample_age(m.tick)>1000)fail(F_TIMING);}}
    else{
     /* Day4 open-space route still has a fresh-scan forward stop guard. */
     for(unsigned i=0;i<360;i++){float a=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*i*PI/180;
@@ -778,6 +778,10 @@ static void telemetry_task(void *arg){
       (unsigned long)ns.state,(unsigned long)ns.revision,ns.known,ns.occupied,(unsigned long)ns.icp_ok,(unsigned long)ns.icp_rejected,(long)(ns.icp_rms*1000),
       (unsigned long)ns.exit_ms,(unsigned long)ns.return_ms,(unsigned long)armed,(unsigned long)command_code,(unsigned long)command_result,(unsigned long)scan_drops,pot_adc,key_adc,(unsigned long)maprev,maprow);
      for(unsigned i=0;i<NAV_W;i++){int8_t val=nav_map[maprow*NAV_W+i];tx_buffer[n++]=val>=8?'2':val<=-2?'1':'0';}tx_buffer[n++]='\n';maprow=(maprow+1)%NAV_W;
+     /* A,x_mm,y_mm: actual local steering target, once per panorama. */
+     if(auto_mode && sector==0 && ns.lookahead_valid && (unsigned)n<sizeof tx_buffer-32)
+      n+=snprintf((char*)tx_buffer+n,sizeof tx_buffer-n,"A,%ld,%ld\n",
+       (long)(ns.lookahead_x*1000),(long)(ns.lookahead_y*1000));
      osMutexRelease(nav_mutex);
     }
     int32_t el,er;board_encoder_snapshot(&el,&er);

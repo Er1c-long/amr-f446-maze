@@ -15,10 +15,11 @@ enum { DRIVE_OK, WAIT_SCAN, WAIT_PATH, WAIT_CLEARANCE, WAIT_HEADING, NO_PROGRESS
 typedef struct {
  uint32_t state,revision,scans,icp_ok,icp_rejected,plan_count,expanded;
  uint32_t exit_ms,return_ms,scan_tick,stuck_ms;
+ float lookahead_x,lookahead_y; /* Local steering target in world metres. */
  float v,w,goal_x,goal_y,icp_rms,correction_x,correction_y,correction_h;
  float exit_x,exit_y,home_x,home_y;
  uint16_t known,occupied,path_cells;
- uint8_t correction_valid, drive_reason;
+ uint8_t correction_valid, drive_reason, lookahead_valid;
 } NavStatus;
 /* Single navigation-task owner; copy telemetry under the application's nav mutex. */
 extern int8_t nav_map[NAV_CELLS];
