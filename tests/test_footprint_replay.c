@@ -12,7 +12,7 @@ static const struct {
 };
 
 /* Final state, diagnostic, and counts of translation and rotation commands. */
-unsigned replay_result[5][4];
+unsigned replay_result[6][4];
 
 static void replay(unsigned run, bool add_wall, unsigned *result)
 {
@@ -33,7 +33,7 @@ static void replay(unsigned run, bool add_wall, unsigned *result)
             tick += 100;
             scan.tick = tick;
             nav_scan(&scan, false);
-            if (samples[i].offset_ms >= 0 && !started)
+            if (run != 5 && samples[i].offset_ms >= 0 && !started)
                 started = nav_start(pose, .35f, run>=3 ? 1.75f : 2.45f, tick);
             if (started) {
                 nav_step(pose, tick, .28f);
@@ -86,8 +86,13 @@ int footprint_regression(void)
     replay(3, false, replay_result[3]);
     bool left_rear_clear = nav_map[10*NAV_W+10]<8;
     replay(4, false, replay_result[4]);
-    bool outside_front_mask = nav_map[13*NAV_W+11]>=8;
-    return !outside_front_mask || !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
+    replay(5, false, replay_result[5]);
+    bool cable_clear = nav_map[13*NAV_W+11]<8;
+    bool wall_present = false;
+    for (int i=0; i<NAV_CELLS; ++i)
+        if (i%NAV_W>=24 && nav_map[i]>=8) wall_present=true;
+    return !cable_clear || !wall_present || !lidar_self_echo(152,100)
+        || lidar_self_echo(152,125) || lidar_self_echo(208,100) || !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
         || !(replay_result[0][2] || replay_result[0][3])
         || !(replay_result[1][2] || replay_result[1][3])
         || replay_result[0][0] == NAV_BLOCKED || replay_result[1][0] == NAV_BLOCKED

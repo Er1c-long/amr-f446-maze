@@ -35,13 +35,13 @@ execute('run_tests')
 checks = struct.unpack('<49I', uc.mem_read(symbols['test_result'], 196))
 done = struct.unpack('<I', uc.mem_read(symbols['test_done'], 4))[0]
 replay_error = execute('footprint_regression')
-rows = list(struct.iter_unpack('<4I', uc.mem_read(symbols['replay_result'], 80)))
+rows = list(struct.iter_unpack('<4I', uc.mem_read(symbols['replay_result'], 96)))
 report = {
     'completed': done == 0x50415353,
     'navigation_checks': len(checks),
     'failed': [i for i, v in enumerate(checks) if v],
     'replay_columns': ['final_state','drive_reason','forward_commands','turn_commands'],
-    'runs': dict(zip(['first_start','second_start','second_with_150mm_wall','dec03_170219_start','dec03_front_cable_start'],rows)),
+    'runs': dict(zip(['first_start','second_start','second_with_150mm_wall','dec03_170219_start','dec03_front_cable_start','dec03_180002_parked'],rows)),
     'replay_passed': replay_error == 0,
     'hardware_validated': False
 }
