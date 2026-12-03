@@ -1,5 +1,6 @@
 #ifndef COURSE_ROUTE_H
 #define COURSE_ROUTE_H
+#include "app_config.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -22,25 +23,64 @@ static inline int course_id(float x,float y){
  return (int)(x/.7f)+5*(int)(y/.7f);
 }
 static inline float course_axis(int i){return (i+.5f)*.7f;}
-/* Breadth-first search on the 25-cell course. Fine-grid A* and live scan
-   clearance still validate the movement toward each successive centre. */
-static inline unsigned course_path(int start,int end,uint8_t path[25]){
- if(start<0||start>=25||end<0||end>=25)return 0;
- int8_t parent[25];uint8_t queue[25];unsigned head=0,tail=1;
- for(int i=0;i<25;i++)parent[i]=-1;
- parent[start]=start;queue[0]=start;
- const int step[]={5,1,-1,-5};
- while(head<tail&&parent[end]<0){
-  int here=queue[head++];
-  for(unsigned k=0;k<4;k++){
-   int to=here+step[k];
-   if(course_edge(here,to)&&parent[to]<0){parent[to]=here;queue[tail++]=to;}
+/* Each state is a cell and its arrival heading (east, north, west, south).
+   The lower bound counts straight travel only. Turns add nominal travel time. */
+static inline int course_distance(int a, int b){
+ int dx=a%5-b%5, dy=a/5-b/5;
+ return (dx<0?-dx:dx)+(dy<0?-dy:dy);
+}
+
+static inline unsigned course_path(int start, int end, float heading, uint8_t path[25]){
+ if(start<0 || start>=25 || end<0 || end>=25 || start==end || !isfinite(heading))return 0;
+ const int steps[4]={1,5,-1,-5};
+ const float quarter=1.57079633f;
+ const float travel=.70f/NAV_OUTBOUND_MAX_MPS;
+ float elapsed[100];
+ int8_t parent[100];
+ bool visited[100]={false};
+ for(int state=0;state<100;state++)elapsed[state]=INFINITY;
+ for(int dir=0;dir<4;dir++){
+  int next=start+steps[dir];
+  if(!course_edge(start,next))continue;
+  int state=4*next+dir;
+  float angle=fabsf(remainderf(dir*quarter-heading,4*quarter));
+  elapsed[state]=travel+angle/MAX_OMEGA_RADPS;
+  parent[state]=-1;
+ }
+ for(;;){
+  int best=-1;
+  float bound=INFINITY;
+  for(int state=0;state<100;state++){
+   if(visited[state] || !isfinite(elapsed[state]))continue;
+   float estimate=elapsed[state]+course_distance(state/4,end)*travel;
+   if(estimate<bound){bound=estimate;best=state;}
+  }
+  if(best<0)return 0;
+  int here=best/4;
+  if(here==end){
+   unsigned count=0;
+   for(int state=best;state>=0;state=parent[state]){
+    if(count>=25)return 0;
+    path[count++]=(uint8_t)(state/4);
+   }
+   for(unsigned i=0;i<count/2;i++){
+    uint8_t swap=path[i];path[i]=path[count-1-i];path[count-1-i]=swap;
+   }
+   return count;
+  }
+  visited[best]=true;
+  for(int dir=0;dir<4;dir++){
+   int next=here+steps[dir];
+   if(!course_edge(here,next))continue;
+   int state=4*next+dir;
+   int turns=(dir-best%4+4)%4;
+   if(turns==3)turns=1;
+   float cost=elapsed[best]+travel+turns*quarter/MAX_OMEGA_RADPS;
+   if(cost<elapsed[state]){
+    elapsed[state]=cost;
+    parent[state]=(int8_t)best;
+   }
   }
  }
- if(parent[end]<0)return 0;
- unsigned n=0;
- for(int i=end;i!=start;i=parent[i])path[n++]=i;
- for(unsigned i=0;i<n/2;i++){uint8_t t=path[i];path[i]=path[n-1-i];path[n-1-i]=t;}
- return n;
 }
 #endif

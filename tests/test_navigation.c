@@ -1,11 +1,12 @@
 #include "navigation.h"
 #include "app_config.h"
 #include "pose_motion.h"
+#include "course_route.h"
 #include <math.h>
 #include <string.h>
 #define PI 3.14159265358979323846f
 #include "wheel_start.h"
-volatile uint32_t test_result[50];
+volatile uint32_t test_result[51];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -284,15 +285,25 @@ void run_tests(void){
                     maze_start_duty(&pivot,2250,.087f,0,.1f,true)!=RIGHT_PIVOT_ASSIST_DUTY ||
                     maze_start_duty(&pivot,2260,.087f,.02f,.1f,true)!=.1f;
  test_result[48]=!reverse_corner_without_scans();
- NavPose arc={.7f,.7f,-PI/4};
- nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
- nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49]=nav_status.v<=0 || nav_status.v>MAX_SPEED_MPS*.5f || nav_status.w<=0;
- arc.h=-PI/2;nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
- nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49] |= nav_status.v>MAX_SPEED_MPS*.25f || nav_status.w<=0;
- arc.h=PI;nav_reset();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
- nav_start(arc,1.4f,.7f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ NavPose arc={.35f,.35f,-PI/4};
+ nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ test_result[49]=nav_status.v<=0 || nav_status.v>.18f || nav_status.w<=0;
+ arc.h=-PI/2;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
+ test_result[49] |= nav_status.v<=0 || nav_status.v>.10f || nav_status.w<=0;
+ arc.h=PI;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
  test_result[49] |= nav_status.v!=0;
+ /* Known course from the supplied wall plan, starting north. */
+ const uint8_t known[]={10,15,16,21,22,23,24,19,18,13,12,17};
+ uint8_t route[25];
+ unsigned hops=course_path(5,17,PI/2,route);
+ test_result[50]=hops!=sizeof known || memcmp(route,known,sizeof known)!=0;
+ /* Same endpoints and distance, different best first step for each heading. */
+ hops=course_path(0,11,0,route);
+ test_result[50] |= hops!=5 || route[0]!=1;
+ hops=course_path(0,11,PI/2,route);
+ test_result[50] |= hops!=5 || route[0]!=5;
  test_done=0x50415353;
 }

@@ -38,7 +38,7 @@ static void begin_course_leg(NavPose p,float x,float y){
  /* Non-cell targets keep the general map navigation behaviour. */
  if(fabsf(x-course_axis(course_destination%5))>.025f||
     fabsf(y-course_axis(course_destination/5))>.025f)return;
- course_count=course_path(course_id(p.x,p.y),course_destination,course_cells);
+ course_count=course_path(course_id(p.x,p.y),course_destination,p.h,course_cells);
 }
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float wrap(float a){while(a>PI)a-=2*PI;while(a<-PI)a+=2*PI;return a;}
@@ -309,7 +309,15 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  if(!seeking_frontier && course_next<course_count){
   while(course_next+1<course_count){
    int waypoint=course_cells[course_next];
-   if(hypotf(course_axis(waypoint%5)-p.x,course_axis(waypoint/5)-p.y)>.11f)break;
+   int next=course_cells[course_next+1];
+   float distance=hypotf(course_axis(waypoint%5)-p.x,course_axis(waypoint/5)-p.y);
+   /* Hand off early only inside this cell, with a mapped clear line to the
+      next centre. Otherwise finish approaching the current centre. */
+   if(distance>.11f){
+    if(distance>.20f || course_id(p.x,p.y)!=waypoint)break;
+    inflate();
+    if(!linefree(cell(p.x,p.y),cell(course_axis(next%5),course_axis(next/5))))break;
+   }
    course_next++;
   }
   int waypoint=course_cells[course_next];
@@ -327,16 +335,18 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
- limit=clampf(limit,0,MAX_SPEED_MPS);
+ limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
  /* Allow progressively tighter arcs when the route turns away. Limit turn
     radius as well as speed so a near-right-angle start stays close to its cell. */
  float angle=fabsf(error);
- float turn_limit=angle<=.55f ? limit : angle<=1.05f ? limit*.5f :
-                  angle<=1.60f ? limit*.25f : 0.0f;
- const float speeds[]={0.0f,limit*.5f,limit,limit*.25f};
- for(unsigned vi=0;vi<4;vi++){
-  if(vi==3 && nav_status.v>0)break;
-  if(speeds[vi]>turn_limit)continue;
+ /* Maintain the previous cruise choice when the faster speed exceeds
+    braking clearance. Keep a low-speed arc available in tight corners. */
+ float turn_limit=angle<=.55f ? limit : angle<=1.05f ? fminf(limit,.18f) :
+                  angle<=1.60f ? fminf(limit,.10f) : 0.0f;
+ const float speeds[]={0.0f,turn_limit,fminf(turn_limit,MAX_SPEED_MPS),
+                       fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
+ for(unsigned vi=0;vi<sizeof speeds/sizeof speeds[0];vi++){
+  if(vi && speeds[vi]==speeds[vi-1])continue;
   for(int wi=-4;wi<=4;wi++){
   float v=speeds[vi],w=wi*MAX_OMEGA_RADPS/4,clear=0;
   /* For a moderate heading change, allow a slow arc only when it

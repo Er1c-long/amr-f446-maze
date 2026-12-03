@@ -36,7 +36,7 @@ static void replay(unsigned run, bool add_wall, unsigned *result)
             if (run != 5 && samples[i].offset_ms >= 0 && !started)
                 started = nav_start(pose, .35f, run>=3 ? 1.75f : 2.45f, tick);
             if (started) {
-                nav_step(pose, tick, .28f);
+                nav_step(pose, tick, NAV_OUTBOUND_MAX_MPS);
                 if (nav_status.v > 0) ++result[2];
                 if (nav_status.w != 0) ++result[3];
             }
@@ -107,7 +107,7 @@ static void replay_moving_cable(const MovingFrame *frames, unsigned count, unsig
             if (!started && frames[i].ms>=0)
                 started=nav_start(pose,.35f,1.75f,tick);
             if (started) {
-                nav_step(pose,tick,.28f);
+                nav_step(pose,tick,NAV_OUTBOUND_MAX_MPS);
                 if (frames==left_start) {
                     left_start_commands[2]++;
                     if (nav_status.v>0) {

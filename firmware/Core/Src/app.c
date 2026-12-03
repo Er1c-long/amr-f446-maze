@@ -539,7 +539,7 @@ static void planner_task(void *arg){
   if(!auto_mode&&nav_active())nav_stop();
   now=osKernelGetTickCount();
   if(auto_mode&&now-last_plan>=100){
-   last_plan=now;s=snapshot();nav_step((NavPose){s.x,s.y,s.h},now,MAX_SPEED_MPS);
+   last_plan=now;s=snapshot();nav_step((NavPose){s.x,s.y,s.h},now,NAV_OUTBOUND_MAX_MPS);
    uint32_t k=lock();motion.v=nav_status.v;motion.w=nav_status.w;motion.tick=now;motion.epoch=auto_epoch;motion.state=nav_status.state;motion.lidar_epoch=lidar_good_epoch;unlock(k);
    target_x=nav_status.goal_x;target_y=nav_status.goal_y;
    if(nav_status.state==NAV_BLOCKED)fail(F_OBSTACLE);

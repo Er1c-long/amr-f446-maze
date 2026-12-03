@@ -1,2 +1,2 @@
 bd53b3d623e6fe1a95d4acf9ce2fe55b7099bd555311c61aad12964fc9132b85  maze-f446-reverse-trace.hex
-effd9ed8b1a50cc6b358cd9ddc9d4c37d879410efce53232567c031fc8c5de9b  maze-f446.hex
+da7466a1fb7877dace97fc9547fbc24798a1b394c8caec34f91b0b8dec123e99  maze-f446.hex

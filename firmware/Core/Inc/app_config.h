@@ -35,6 +35,7 @@
 #define WAYPOINT_STEP_M 0.10f
 #define POSITION_TOL_M 0.035f
 #define MAX_SPEED_MPS 0.28f  /* Shared straight-line cruise target for GOTO and autonomous navigation. */
+#define NAV_OUTBOUND_MAX_MPS 0.32f
 #define MAX_OMEGA_RADPS 1.2f
 #define STRAIGHT_TEST_MAX_OMEGA .6f
 #define WHEEL_KP 1.2f

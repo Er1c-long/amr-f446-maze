@@ -46,7 +46,7 @@ int main(int argc,char **argv){
   }
   nav_scan(&scan,false); /* Supply ideal ground-truth pose and calibrated ranges. */
   if(tick==1500&&!nav_start(p,gx,gy,tick))return 2;
-  nav_step(p,tick,MAX_SPEED_MPS);
+  nav_step(p,tick,NAV_OUTBOUND_MAX_MPS);
   float dh=.1f*nav_status.w;
   p.x+=.1f*nav_status.v*cosf(p.h+.5f*dh);p.y+=.1f*nav_status.v*sinf(p.h+.5f*dh);
   p.h=remainderf(p.h+dh,6.28318531f);
