@@ -12,7 +12,7 @@ static const struct {
 };
 
 /* Final state, diagnostic, and counts of translation and rotation commands. */
-unsigned replay_result[3][4];
+unsigned replay_result[4][4];
 
 static void replay(unsigned run, bool add_wall, unsigned *result)
 {
@@ -34,7 +34,7 @@ static void replay(unsigned run, bool add_wall, unsigned *result)
             scan.tick = tick;
             nav_scan(&scan, false);
             if (samples[i].offset_ms >= 0 && !started)
-                started = nav_start(pose, .35f, 2.45f, tick);
+                started = nav_start(pose, .35f, run==3 ? 1.75f : 2.45f, tick);
             if (started) {
                 nav_step(pose, tick, .28f);
                 if (nav_status.v > 0) ++result[2];
@@ -46,15 +46,40 @@ static void replay(unsigned run, bool add_wall, unsigned *result)
     result[1] = nav_status.drive_reason;
 }
 
+static bool deck_map_regression(void)
+{
+    /* Place the deck centre at a cell centre; check two opposite headings. */
+    const int middle=12*NAV_W+12;
+    for(int heading=0;heading<2;heading++){
+        int sign=heading ? -1 : 1;
+        NavScan scan={.pose={.385f+sign*.025f,.385f,heading*3.14159265f},.tick=100};
+        for(unsigned a=0;a<360;a+=4)scan.mm[a]=1500;
+        scan.mm[0]=200;
+        nav_reset();
+        nav_map[middle-sign]=40;       /* Fully within the rear semicircle. */
+        nav_map[middle-2*sign]=40;     /* Straddles the curved boundary. */
+        nav_scan(&scan,false);
+        if(nav_map[middle-sign]>0 || nav_map[middle-2*sign]<8)return false;
+    }
+    /* Raw 0 is rear: the laser is 50 mm forward of the deck centre. */
+    return lidar_self_echo(0,200) && !lidar_self_echo(0,201)
+        && lidar_self_echo(36,165) && lidar_self_echo(324,165)
+        && !lidar_self_echo(90,140)
+        && !lidar_self_echo(180,150);
+}
+
 int footprint_regression(void)
 {
     replay(1, false, replay_result[0]);
     replay(2, false, replay_result[1]);
     replay(2, true, replay_result[2]);
-    return !(replay_result[0][2] || replay_result[0][3])
+    replay(3, false, replay_result[3]);
+    bool left_rear_clear = nav_map[10*NAV_W+10]<8;
+    return !left_rear_clear || !replay_result[3][2] || !deck_map_regression()
+        || !(replay_result[0][2] || replay_result[0][3])
         || !(replay_result[1][2] || replay_result[1][3])
         || replay_result[0][0] == NAV_BLOCKED || replay_result[1][0] == NAV_BLOCKED
         || replay_result[2][2] || replay_result[2][3]
-        || !lidar_self_echo(36, 142) || lidar_self_echo(36, 165)
-        || lidar_self_echo(38, 145) || lidar_self_echo(180, 150);
+        || !lidar_self_echo(36, 142) || lidar_self_echo(36, 205)
+        || !lidar_self_echo(38, 145) || lidar_self_echo(180, 150);
 }

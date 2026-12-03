@@ -2,6 +2,11 @@
 #define LIDAR_FOOTPRINT_H
 #include <stdbool.h>
 #include <stdint.h>
+#include <math.h>
+#include "app_config.h"
+
+#define DECK_CENTER_X_M (-.025f)
+#define REAR_MASK_RADIUS_MM 150
 
 /* Distance from the offset lidar to the measured inscribed deck ellipse for
    each raw degree. Axle coordinates in mm: lidar (+25,0), deck centre
@@ -86,7 +91,14 @@ static const EchoBand cable_echo_mm[360] = {
 static inline bool lidar_self_echo(unsigned angle, uint16_t mm)
 {
     EchoBand band = cable_echo_mm[angle];
-    return mm <= deck_limit_mm[angle] ||
-           (band.high && mm >= band.low && mm <= band.high);
+    if (mm <= deck_limit_mm[angle] ||
+        (band.high && mm >= band.low && mm <= band.high)) return true;
+    /* Offset from deck centre to lidar, in body axes (forward, left). */
+    const float ox = 1000.0f*(LIDAR_X_M-DECK_CENTER_X_M), oy = 1000.0f*LIDAR_Y_M;
+    if (mm > REAR_MASK_RADIUS_MM + fabsf(ox) + fabsf(oy)) return false;
+    float h = LIDAR_YAW_RAD + LIDAR_ANGLE_SIGN*angle*.01745329252f;
+    float forward = ox + mm*cosf(h), left = oy + mm*sinf(h);
+    return forward <= .0001f &&
+           forward*forward + left*left <= REAR_MASK_RADIUS_MM*REAR_MASK_RADIUS_MM + .01f;
 }
 #endif

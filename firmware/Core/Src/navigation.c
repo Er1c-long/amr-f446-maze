@@ -138,6 +138,31 @@ static void ray(float x0,float y0,float x1,float y1,bool hit){
  for(;;){int i=y*NAV_W+x;if(x==ex&&y==ey){evidence(i,hit?6:-2);break;}evidence(i,-2);int e2=2*e;if(e2>=dy){e+=dy;x+=sx;}if(e2<=dx){e+=dx;y+=sy;}}
 }
 static XY world(XY q,NavPose p){float c=cosf(p.h),s=sinf(p.h);return (XY){p.x+c*q.x-s*q.y,p.y+s*q.x+c*q.y};}
+/* Remove stale occupied cells wholly inside the rear mask. A boundary
+   cell may also contain a valid hit outside it. */
+static void clear_rear_mask(NavPose pose){
+ XY deck=world((XY){DECK_CENTER_X_M,0},pose);
+ int middle=cell(deck.x,deck.y);
+ if(middle<0)return;
+ int col=middle%NAV_W,row=middle/NAV_W;
+ const float radius=.001f*REAR_MASK_RADIUS_MM;
+ int span=(int)ceilf(radius/NAV_RES);
+ float c=cosf(pose.h),s=sinf(pose.h),half=.5f*NAV_RES;
+ float corner_projection=half*(fabsf(c)+fabsf(s));
+ for(int y=row-span;y<=row+span;y++){
+  if(y<0||y>=NAV_W)continue;
+  for(int x=col-span;x<=col+span;x++){
+   if(x<0||x>=NAV_W)continue;
+   int index=y*NAV_W+x;
+   XY q=center(index);
+   float dx=q.x-deck.x,dy=q.y-deck.y;
+   if(dx*c+dy*s+corner_projection>0)continue;
+   dx=fabsf(dx)+half;dy=fabsf(dy)+half;
+   if(dx*dx+dy*dy<=radius*radius && nav_map[index]>0)
+    nav_map[index]=0;
+  }
+ }
+}
 void nav_scan(const NavScan *scan,bool refine_pose){
  XY body[NAV_SCAN_POINTS],trans[NAV_SCAN_POINTS];unsigned n=0;
  NavPose p=scan->pose;nav_status.correction_valid=0;
@@ -195,6 +220,7 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  if(new_reference){memcpy(previous,obstacles,n*sizeof(XY));previous_n=n;previous_pose=p;previous_tick=scan->tick;}
  /* Robot has physically occupied this center, but never erase nearby walls. */
  evidence(cell(p.x,p.y),-4);
+ clear_rear_mask(p);
  nav_status.scan_tick=scan->tick;nav_status.scans++;nav_status.revision++;
  unsigned known=0,occ=0;for(int i=0;i<NAV_CELLS;i++){known+=nav_map[i]!=0;occ+=nav_map[i]>=OCC;}nav_status.known=(uint16_t)known;nav_status.occupied=(uint16_t)occ;
 }
