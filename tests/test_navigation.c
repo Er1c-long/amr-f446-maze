@@ -5,7 +5,7 @@
 #include <string.h>
 #define PI 3.14159265358979323846f
 #include "wheel_start.h"
-volatile uint32_t test_result[47];
+volatile uint32_t test_result[49];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -66,6 +66,34 @@ static bool floor_start(unsigned trial,bool external_wall){
  nav_step(home,scan.tick,MAX_SPEED_MPS);
  return nav_active() && (nav_status.v!=0 || nav_status.w!=0);
 }
+static bool reverse_corner_without_scans(void){
+ NavPose p={0,0,0};
+ uint32_t tick=100;
+ nav_reset();room(p,p,tick,false);nav_start(p,.7f,.7f,tick);
+ for(int i=1;i<=20;i++){
+  tick+=250;
+  if(i<=10)p.x=.07f*i;
+  else{p.y=.07f*(i-10);p.h=PI/2;}
+  room(p,p,tick,false);memset(nav_map,-10,sizeof nav_map);
+  nav_step(p,tick,MAX_SPEED_MPS);
+ }
+ if(nav_status.state!=NAV_AT_EXIT)return false;
+ uint32_t plans=nav_status.plan_count;
+ memset(nav_map,30,sizeof nav_map); /* Return must work without a map or fresh scans. */
+ tick+=1000;
+ for(unsigned i=0;i<300;i++,tick+=100){
+  nav_step(p,tick,MAX_SPEED_MPS);
+  if(nav_status.state==NAV_DONE)return hypotf(p.x,p.y)<.051f && nav_status.plan_count==plans;
+  if(nav_status.state!=NAV_RETURN||nav_status.v>0||nav_status.v < -MAX_SPEED_MPS)return false;
+  if(i==0 && (nav_status.v>=0||fabsf(nav_status.w)>.01f))return false;
+  float dh=.1f*nav_status.w;
+  p.x+=.1f*nav_status.v*cosf(p.h+.5f*dh);
+  p.y+=.1f*nav_status.v*sinf(p.h+.5f*dh);
+  p.h+=dh;
+  if(fminf(fabsf(.7f-p.x),fabsf(p.y))>.15f)return false;
+ }
+ return false;
+}
 void run_tests(void){
  test_result[0]=nav_selftest();
  nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);
@@ -85,14 +113,14 @@ void run_tests(void){
  test_result[7]=!isfinite(nav_status.v)||!isfinite(nav_status.w)||fabsf(nav_status.w)>MAX_OMEGA_RADPS+.01f;
  nav_stop();test_result[8]=nav_active()||nav_status.v!=0||nav_status.w!=0;
  /* Return is actual navigation to home, not a pose reset. */
- nav_return(500);room((NavPose){.5f,.5f,0},(NavPose){.5f,.5f,0},600,true);
- nav_step((NavPose){.5f,.5f,0},600,.1f);test_result[9]=nav_status.state!=NAV_RETURN;
+ nav_return(500);nav_step((NavPose){.22f,0,0},600,.1f);
+ test_result[9]=nav_status.state!=NAV_RETURN||nav_status.v>=0;
  nav_step((NavPose){0,0,0},650,.1f);test_result[10]=nav_status.state!=NAV_DONE||nav_status.return_ms!=150;
  /* Complete mission state transition including automatic return trigger. */
- nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);nav_start((NavPose){0,0,0},1,0,100);
- room((NavPose){1,0,0},(NavPose){1,0,0},200,true);nav_step((NavPose){1,0,0},200,.1f);
+ nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);nav_start((NavPose){0,0,0},.25f,0,100);
+ room((NavPose){.25f,0,0},(NavPose){.25f,0,0},200,true);nav_step((NavPose){.25f,0,0},200,.1f);
  test_result[11]=nav_status.state!=NAV_AT_EXIT||nav_status.exit_ms!=100;
- room((NavPose){1,0,0},(NavPose){1,0,0},1300,true);nav_step((NavPose){1,0,0},1300,.1f);
+ nav_step((NavPose){.25f,0,0},1300,.1f);
  test_result[12]=nav_status.state!=NAV_RETURN;
  nav_step((NavPose){0,0,0},1350,.1f);test_result[13]=nav_status.state!=NAV_DONE;
  /* A failed scan must not refresh data age. */
@@ -105,13 +133,16 @@ void run_tests(void){
  int obstacle=(int)((.0f-NAV_MIN_Y)/NAV_RES)*NAV_W+(int)((.0f-NAV_MIN_X)/NAV_RES);nav_map[obstacle]=30;
  test_result[17]=nav_plan((NavPose){0,0,0},2,2,false,&wx,&wy);
  /* A clear straight corridor permits full cruise in both mission directions. */
- NavPose start={0,0,0},turnaround={1,0,PI};
+ NavPose start={0,0,0},turnaround={0,0,0};
  nav_reset();room(start,start,100,true);memset(nav_map,-10,sizeof nav_map);
  nav_start(start,1,0,100);nav_step(start,100,MAX_SPEED_MPS);
  test_result[18]=fabsf(nav_status.v-.28f)>.0001f;
- nav_return(200);room(turnaround,turnaround,200,true);memset(nav_map,-10,sizeof nav_map);
- nav_step(turnaround,200,MAX_SPEED_MPS);
- test_result[19]=fabsf(nav_status.v-.28f)>.0001f;
+ for(unsigned i=1;i<=10;i++){
+  turnaround.x=.1f*i;room(turnaround,turnaround,100+i*100,false);
+  nav_step(turnaround,100+i*100,MAX_SPEED_MPS);
+ }
+ nav_step(turnaround,2200,MAX_SPEED_MPS);
+ test_result[19]=fabsf(nav_status.v+.28f)>.0001f||fabsf(nav_status.w)>.001f;
  /* Changed stationary scans may update the map but must not steer the pose. */
  NavPose shifted={.04f,-.02f,.02f};
  nav_reset();room(start,start,100,false);room(shifted,start,200,false);
@@ -159,15 +190,15 @@ void run_tests(void){
  test_result[34]=floor_start(0,true);
  test_result[35]=floor_start(1,true);
  WheelStart kick={0};
- test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f)!=MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,5649,.08f,0,.5f)!=.5f ||
-                 maze_start_duty(&kick,5650,.08f,0,.1f)!=.1f ||
-                 maze_start_duty(&kick,7300,.08f,0,.1f)!=.1f;
- test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f)!=.12f ||
-                 maze_start_duty(&kick,7400,.08f,0,.1f)!=MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,7410,0,0,0)!=0;
- test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f)!=-MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,7510,-.07f,-.025f,-.18f)!=-.18f;
+ test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f,false)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,5649,.08f,0,.5f,false)!=.5f ||
+                 maze_start_duty(&kick,5650,.08f,0,.1f,false)!=.1f ||
+                 maze_start_duty(&kick,7300,.08f,0,.1f,false)!=.1f;
+ test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f,false)!=.12f ||
+                 maze_start_duty(&kick,7400,.08f,0,.1f,false)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7410,0,0,0,false)!=0;
+ test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f,false)!=-MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7510,-.07f,-.025f,-.18f,false)!=-.18f;
  /* The final field log contained frontier targets west of x=0. */
  nav_reset_maze();
  memset(nav_map,-10,sizeof nav_map);
@@ -235,5 +266,17 @@ void run_tests(void){
  test_result[45]=!nav_active()||(!nav_status.v&&!nav_status.w);
  nav_map[12*NAV_W+12]=30;
  test_result[46]=nav_plan(logged,.35f,2.45f,true,&wx,&wy);
+ /* Right encoder stopped after the clockwise return pivot began on the floor. */
+ WheelStart pivot={0};
+ test_result[47]=
+     maze_start_duty(&pivot,0,-.087f,0,-.20f,true)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,149,-.087f,0,-.20f,true)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,150,-.087f,0,-.20f,true)!=-RIGHT_PIVOT_ASSIST_DUTY ||
+     maze_start_duty(&pivot,160,-.087f,0,-.20f,false)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,170,-.087f,-.008f,-.20f,true)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,350,-.087f,0,-.20f,true)!=-.20f ||
+     maze_start_duty(&pivot,1500,-.087f,0,-.20f,true)!=-.20f ||
+     maze_start_duty(&pivot,1510,0,0,0,true)!=0;
+ test_result[48]=!reverse_corner_without_scans();
  test_done=0x50415353;
 }

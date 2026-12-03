@@ -1,62 +1,33 @@
 {
-  "executed": "ARM Cortex-M4 navigation.c via Unicorn",
   "completed": true,
-  "checks": [
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-  ],
+  "navigation_checks": 49,
   "failed": [],
-  "diagnostics": [
-    -0.03999995067715645,
-    0.020000092685222626,
-    -0.02000001072883606,
-    0.0,
-    1.2000000476837158
+  "replay_columns": [
+    "final_state",
+    "drive_reason",
+    "forward_commands",
+    "turn_commands"
   ],
+  "runs": {
+    "first_start": [
+      2,
+      0,
+      25,
+      25
+    ],
+    "second_start": [
+      1,
+      4,
+      0,
+      30
+    ],
+    "second_with_150mm_wall": [
+      6,
+      2,
+      0,
+      0
+    ]
+  },
+  "replay_passed": true,
   "hardware_validated": false
 }

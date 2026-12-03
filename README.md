@@ -1,6 +1,6 @@
 # F446 自主往返迷宫小车
 
-组员从仓库根目录开始。当前开发基线是 2026-12-02 的迷宫固件和蓝牙图形监控。历史版本在 `history/`。
+组员从仓库根目录开始。2026-12-03 版在去程使用雷达导航，记录车轴的估计位置，到出口后沿记录的轨迹倒车返回。返航使用编码器和 IMU，现场需要保持回程通道畅通。历史版本在 `history/`。
 
 ## 第一次接手
 
@@ -44,6 +44,7 @@ $gccBin = Split-Path (Get-Command arm-none-eabi-gcc.exe).Source
 Get-FileHash firmware/build/CodingDay45.hex,prebuilt/maze-f446.hex
 .\.venv\Scripts\python -m pip install -r requirements-test.txt
 .\.venv\Scripts\python tests/emulate_navigation.py --toolchain $gccBin
+.\.venv\Scripts\python tests/test_uart_recovery.py
 .\.venv\Scripts\python -m unittest discover -s tests -p test_turn_serial.py
 ```
 
@@ -52,7 +53,9 @@ Get-FileHash firmware/build/CodingDay45.hex,prebuilt/maze-f446.hex
 ## 现场进度与下一项
 
 - 直行、左右轮方向和双轮倒车已有现场观察。一次 (0,0) → (0,3) 试跑中，现场观察车停在出口格中心附近，屏幕估算轨迹出现明显横向偏移。正式已知和随机坐标的完整计时往返仍待现场验证。
-- 本次重跑 47 项 ARM 导航检查、7 项串口脚本测试均通过。最新保存的 GUI 日志 `20261202-231849-048171` 包含故障 64，末段 P 帧为故障 1，最后有 TX STOP。故障位 1 对应 IMU，8 对应堵转保护，64 对应障碍或导航受阻；须用各次日志的命令与当时的 P/N 帧定位原因。
+- 车上最近烧录并校验的是 `prebuilt/maze-f446-reverse-trace.hex`。12 月 3 日从 (0,0) 到 (0,3) 的试跑在去程触发串口故障 2。最后一帧左右轮目标均为 +280 mm/s，随后蓝牙遥测继续，雷达累计点数停在 447273。取证片段见 `evidence/maze/fault2-20261203.txt`。
+- 下一次试跑使用 `prebuilt/maze-f446.hex`。这版为雷达串口单独恢复 DMA，去程等待新的有效扫描；超时会停车报 16。蓝牙控制串口错误仍停车报 2。`U` 帧依次记录雷达串口错误次数、已恢复有效扫描对应的错误次数、雷达 HAL 错误位、蓝牙 HAL 错误位、蓝牙接收溢出次数、命令队列丢弃次数。
+- 已通过 49 项 ARM 导航检查、3 组回放、雷达与蓝牙串口故障注入和 7 项串口脚本测试。故障恢复及完整倒车往返仍待落地验证。先试 (0,0) → (0,1) → (0,0)，看是否直接倒车并停回起点，再试三格和正式路线。
 - 组员先核对停车对齐后箭头、坐标和按钮，再复测 (0,0) → (0,3) → (0,0)，同时记下车轴在地面的实际位置。回到起点并停车后再记作往返完成。保留急停、障碍与传感器保护。
 - 两人并行改动可分别用分支。例如 `git switch -c field/maze-localization`，提交后执行 `git push -u origin HEAD`，通过 Pull Request 合并。两台电脑使用各自的出站串口。
 

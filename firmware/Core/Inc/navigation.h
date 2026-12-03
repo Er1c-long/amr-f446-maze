@@ -9,15 +9,16 @@
 #define NAV_MIN_Y (-.49f)
 #define NAV_SCAN_POINTS 90
 typedef struct { float x,y,h; } NavPose;
-typedef struct { uint16_t mm[360]; uint32_t tick,sequence,origin_epoch; NavPose pose; } NavScan;
+typedef struct { uint16_t mm[360]; uint32_t tick,sequence,origin_epoch,lidar_epoch; NavPose pose; } NavScan;
 enum { NAV_IDLE, NAV_EXPLORE, NAV_TO_EXIT, NAV_AT_EXIT, NAV_RETURN, NAV_DONE, NAV_BLOCKED, NAV_STOPPED };
+enum { DRIVE_OK, WAIT_SCAN, WAIT_PATH, WAIT_CLEARANCE, WAIT_HEADING, NO_PROGRESS, LEG_TIMEOUT };
 typedef struct {
  uint32_t state,revision,scans,icp_ok,icp_rejected,plan_count,expanded;
  uint32_t exit_ms,return_ms,scan_tick,stuck_ms;
  float v,w,goal_x,goal_y,icp_rms,correction_x,correction_y,correction_h;
  float exit_x,exit_y,home_x,home_y;
  uint16_t known,occupied,path_cells;
- uint8_t correction_valid;
+ uint8_t correction_valid, drive_reason;
 } NavStatus;
 /* Single navigation-task owner; copy telemetry under the application's nav mutex. */
 extern int8_t nav_map[NAV_CELLS];

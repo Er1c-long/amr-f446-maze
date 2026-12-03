@@ -1,5 +1,7 @@
 #include "navigation.h"
+#include "course_route.h"
 #include "app_config.h"
+#include "lidar_footprint.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -23,6 +25,21 @@ static float progress_x,progress_y;
 static unsigned blocked_runs;
 static bool explore_only;
 static bool maze_coordinates;
+static uint8_t course_cells[25];
+static unsigned course_count,course_next;
+/* 640 samples spaced by at least 6 cm cover the 120 s outbound leg at 0.28 m/s. */
+static XY outbound_trace[640];
+static unsigned trace_count;
+
+static void begin_course_leg(NavPose p,float x,float y){
+ course_count=course_next=0;
+ int course_destination=course_id(x,y);
+ if(!maze_coordinates || course_destination<0)return;
+ /* Non-cell targets keep the general map navigation behaviour. */
+ if(fabsf(x-course_axis(course_destination%5))>.025f||
+    fabsf(y-course_axis(course_destination/5))>.025f)return;
+ course_count=course_path(course_id(p.x,p.y),course_destination,course_cells);
+}
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float wrap(float a){while(a>PI)a-=2*PI;while(a<-PI)a+=2*PI;return a;}
 static int cell(float x,float y){int a=(int)floorf((x-NAV_MIN_X)/NAV_RES),b=(int)floorf((y-NAV_MIN_Y)/NAV_RES);return a<0||b<0||a>=NAV_W||b>=NAV_W?-1:b*NAV_W+a;}
@@ -124,13 +141,9 @@ static XY world(XY q,NavPose p){float c=cosf(p.h),s=sinf(p.h);return (XY){p.x+c*
 void nav_scan(const NavScan *scan,bool refine_pose){
  XY body[NAV_SCAN_POINTS],trans[NAV_SCAN_POINTS];unsigned n=0;
  NavPose p=scan->pose;nav_status.correction_valid=0;
- for(unsigned a=0;a<360;a+=4){float d=scan->mm[a]*.001f;if(d<.08f||d>LIDAR_MAX_M)continue;
+ for(unsigned a=0;a<360;a+=4){float d=scan->mm[a]*.001f;if(d<.08f||lidar_self_echo(a,scan->mm[a])||d>LIDAR_MAX_M)continue;
   float h=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
   XY q={LIDAR_X_M+d*cosf(h),LIDAR_Y_M+d*sinf(h)};
-  /* In axle coordinates the measured deck spans -130..80 mm forward
-     and +/-100 mm sideways. Only mask the ellipse inside that footprint. */
-  float longitudinal=(q.x+.025f)/.105f, lateral=q.y/.100f;
-  if(longitudinal*longitudinal+lateral*lateral<=1.0f)continue;
   body[n++]=q;
  }
  if(n<18){if(refine_pose)nav_status.icp_rejected++;obstacle_n=0;return;}
@@ -167,6 +180,14 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  else{p=scan->pose;if(refine_pose)nav_status.icp_rejected++;}
  nav_status.icp_rms=rms;scan_pose=p;
  XY origin=world((XY){LIDAR_X_M,LIDAR_Y_M},p);
+ /* A valid distant return also observes free space up to the mapping limit.
+    Zero/masked beams and readings beyond the C1 working range add no ray. */
+ for(unsigned a=0;a<360;a+=4){
+  unsigned mm=scan->mm[a];
+  if(mm<=LIDAR_MAX_M*1000.0f||mm>12000u)continue;
+  float h=p.h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
+  ray(origin.x,origin.y,origin.x+LIDAR_MAX_M*cosf(h),origin.y+LIDAR_MAX_M*sinf(h),false);
+ }
  bool new_reference=!maze_coordinates||!previous_n||scan->tick-previous_tick>=1000||
                     hypotf(p.x-previous_pose.x,p.y-previous_pose.y)>=.15f||
                     fabsf(wrap(p.h-previous_pose.h))>=.30f;
@@ -178,22 +199,25 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  unsigned known=0,occ=0;for(int i=0;i<NAV_CELLS;i++){known+=nav_map[i]!=0;occ+=nav_map[i]>=OCC;}nav_status.known=(uint16_t)known;nav_status.occupied=(uint16_t)occ;
 }
 bool nav_active(void){return nav_status.state==NAV_EXPLORE||nav_status.state==NAV_TO_EXIT||nav_status.state==NAV_RETURN;}
-void nav_reset(void){memset(nav_map,0,sizeof nav_map);memset(&nav_status,0,sizeof nav_status);previous_n=obstacle_n=0;blocked_runs=0;maze_coordinates=false;}
+void nav_reset(void){memset(nav_map,0,sizeof nav_map);memset(&nav_status,0,sizeof nav_status);previous_n=obstacle_n=trace_count=0;blocked_runs=0;maze_coordinates=false;}
 void nav_reset_maze(void){nav_reset();maze_coordinates=true;}
 bool nav_start(NavPose p,float x,float y,uint32_t tick){
  if(!isfinite(x)||!isfinite(y)||cell(x,y)<0||cell(p.x,p.y)<0||nav_active())return false;
  nav_status.home_x=p.x;nav_status.home_y=p.y;nav_status.exit_x=x;nav_status.exit_y=y;nav_status.state=NAV_EXPLORE;
- explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
+ outbound_trace[0]=(XY){p.x,p.y};trace_count=1;
+ begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
 }
 bool nav_explore(NavPose p,uint32_t tick){
  if(!nav_start(p,p.x,p.y,tick))return false;
  explore_only=true;return true;
 }
 bool nav_return(uint32_t tick){
- if(nav_status.state==NAV_IDLE||nav_status.state==NAV_DONE)return false;
+ if(!trace_count||nav_status.state==NAV_IDLE||nav_status.state==NAV_DONE)return false;
  if(nav_status.state==NAV_RETURN)return true;
  if(explore_only&&nav_status.state==NAV_EXPLORE)nav_status.exit_ms=tick-mission_start;
- nav_status.state=NAV_RETURN;return_start=last_progress=tick;progress_x=scan_pose.x;progress_y=scan_pose.y;blocked_runs=0;return true;}
+ nav_status.state=NAV_RETURN;return_start=last_progress=tick;
+ progress_x=outbound_trace[trace_count-1].x;progress_y=outbound_trace[trace_count-1].y;
+ blocked_runs=0;return true;}
 void nav_stop(void){nav_status.v=nav_status.w=0;if(nav_active()||nav_status.state==NAV_AT_EXIT)nav_status.state=NAV_STOPPED;}
 static bool candidate(NavPose p,float v,float w,float *clearance){
  float x=p.x,y=p.y,h=p.h,minclear=4;
@@ -206,32 +230,86 @@ static bool candidate(NavPose p,float v,float w,float *clearance){
  }
  *clearance=sqrtf(minclear);return true;
 }
+static void reverse_trace(NavPose p,uint32_t tick,float limit){
+ /* Consume consecutive samples only; crossing an older segment cannot skip a loop. */
+ XY target=outbound_trace[trace_count-1];
+ float distance=hypotf(target.x-p.x,target.y-p.y);
+ while(trace_count>1 && distance<.13f){
+  --trace_count;
+  target=outbound_trace[trace_count-1];
+  distance=hypotf(target.x-p.x,target.y-p.y);
+ }
+ nav_status.goal_x=target.x;nav_status.goal_y=target.y;
+ if(trace_count==1 && distance<.05f){
+  nav_status.return_ms=tick-return_start;nav_status.state=NAV_DONE;return;
+ }
+ if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){
+  last_progress=tick;progress_x=p.x;progress_y=p.y;
+ }
+ nav_status.stuck_ms=tick-last_progress;
+ if(distance>.40f || nav_status.stuck_ms>15000 || tick-return_start>120000){
+  nav_status.drive_reason=distance>.40f?WAIT_PATH:(nav_status.stuck_ms>15000?NO_PROGRESS:LEG_TIMEOUT);
+  nav_status.state=NAV_BLOCKED;return;
+ }
+ float error=wrap(atan2f(p.y-target.y,p.x-target.x)-p.h);
+ nav_status.w=clampf(3.0f*error,-MAX_OMEGA_RADPS,MAX_OMEGA_RADPS);
+ if(fabsf(error)>.65f){nav_status.drive_reason=WAIT_HEADING;return;}
+ float speed=clampf(limit,0,MAX_SPEED_MPS);
+ if(trace_count==1)speed=fminf(speed,1.8f*distance);
+ nav_status.v=-speed*cosf(error);
+}
 void nav_step(NavPose p,uint32_t tick,float limit){
  nav_status.v=nav_status.w=0;
  if(nav_status.state==NAV_AT_EXIT){if(tick-mission_start-nav_status.exit_ms>=1000)nav_return(tick);else return;}
  if(!nav_active())return;
- if(tick-nav_status.scan_tick>350||obstacle_n<18)return;
- bool returning=nav_status.state==NAV_RETURN;float gx=returning?nav_status.home_x:nav_status.exit_x,gy=returning?nav_status.home_y:nav_status.exit_y;
- bool seeking_frontier=explore_only&&!returning;
- if(!seeking_frontier&&hypotf(gx-p.x,gy-p.y)<.12f){
-  if(returning){nav_status.return_ms=tick-return_start;nav_status.state=NAV_DONE;}
-  else{nav_status.exit_ms=tick-mission_start;nav_status.state=NAV_AT_EXIT;}return;
+ nav_status.drive_reason=DRIVE_OK;
+ if(nav_status.state==NAV_RETURN){reverse_trace(p,tick,limit);return;}
+ XY last=outbound_trace[trace_count-1];
+ if(hypotf(p.x-last.x,p.y-last.y)>=.06f){
+  if(trace_count==sizeof outbound_trace/sizeof outbound_trace[0]){
+   nav_status.drive_reason=WAIT_PATH;nav_status.state=NAV_BLOCKED;return;
+  }
+  outbound_trace[trace_count++]=(XY){p.x,p.y};
  }
- if(tick-(returning?return_start:mission_start)>120000){nav_status.state=NAV_BLOCKED;return;}
+ if(tick-nav_status.scan_tick>350||obstacle_n<18){nav_status.drive_reason=WAIT_SCAN;return;}
+ float gx=nav_status.exit_x,gy=nav_status.exit_y;
+ bool seeking_frontier=explore_only;
+ if(!seeking_frontier&&hypotf(gx-p.x,gy-p.y)<.12f){
+  nav_status.exit_ms=tick-mission_start;nav_status.state=NAV_AT_EXIT;return;
+ }
+ if(tick-mission_start>120000){nav_status.drive_reason=LEG_TIMEOUT;nav_status.state=NAV_BLOCKED;return;}
+ if(!seeking_frontier && course_next<course_count){
+  while(course_next+1<course_count){
+   int waypoint=course_cells[course_next];
+   if(hypotf(course_axis(waypoint%5)-p.x,course_axis(waypoint/5)-p.y)>.11f)break;
+   course_next++;
+  }
+  int waypoint=course_cells[course_next];
+  gx=course_axis(waypoint%5);gy=course_axis(waypoint/5);
+ }
  float wx=0,wy=0;bool ok=nav_plan(p,gx,gy,seeking_frontier,&wx,&wy);
- if(!ok&&!returning&&!seeking_frontier){ok=nav_plan(p,gx,gy,true,&wx,&wy);nav_status.state=NAV_EXPLORE;}
- else if(ok&&!returning&&!seeking_frontier)nav_status.state=NAV_TO_EXIT;
- if(!ok){if(++blocked_runs>=30)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
+ if(!ok&&!seeking_frontier){ok=nav_plan(p,gx,gy,true,&wx,&wy);nav_status.state=NAV_EXPLORE;}
+ else if(ok&&!seeking_frontier)nav_status.state=NAV_TO_EXIT;
+ if(!ok){nav_status.drive_reason=WAIT_PATH;if(++blocked_runs>=30)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
- nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.state=NAV_BLOCKED;return;}
+ nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,MAX_SPEED_MPS);
- for(unsigned vi=0;vi<3;vi++)for(int wi=-4;wi<=4;wi++){
-  float v=vi*limit*.5f,w=wi*MAX_OMEGA_RADPS/4,clear=0;
+ /* Try a slower motion only if the original speeds gave no forward solution.
+    Every speed passes the same map, swept footprint and braking checks. */
+ const float speeds[]={0.0f,limit*.5f,limit,limit*.25f};
+ for(unsigned vi=0;vi<4;vi++){
+  if(vi==3 && (nav_status.v>0 || fabsf(error)>.55f))break;
+  for(int wi=-4;wi<=4;wi++){
+  float v=speeds[vi],w=wi*MAX_OMEGA_RADPS/4,clear=0;
   if(fabsf(error)>.55f&&v>0)continue;
   if(!candidate(p,v,w,&clear))continue;
   float remaining=fabsf(wrap(error-w*.6f));float quality=2*v-1.2f*remaining+.05f*fminf(clear,1.0f)-.02f*fabsf(w);
   if(quality>best){best=quality;nav_status.v=v;nav_status.w=w;}
+  }
+ }
+ if(nav_status.v==0.0f){
+  nav_status.drive_reason=nav_status.w!=0.0f?WAIT_HEADING:WAIT_CLEARANCE;
  }
 }
 uint32_t nav_selftest(void){

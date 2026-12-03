@@ -44,7 +44,7 @@ void board_init(void){
  TIM_IC_InitTypeDef ic={0};ic.ICPolarity=TIM_INPUTCHANNELPOLARITY_RISING;ic.ICSelection=TIM_ICSELECTION_DIRECTTI;ic.ICPrescaler=TIM_ICPSC_DIV1;ic.ICFilter=15;
  ck(HAL_TIM_IC_ConfigChannel(&htim3,&ic,TIM_CHANNEL_1));ic.ICPolarity=TIM_INPUTCHANNELPOLARITY_BOTHEDGE;ck(HAL_TIM_IC_ConfigChannel(&htim3,&ic,TIM_CHANNEL_2));irq(TIM3_IRQn);
  htim7.Instance=TIM7;htim7.Init.Prescaler=8999;htim7.Init.Period=99;htim7.Init.CounterMode=TIM_COUNTERMODE_UP;ck(HAL_TIM_Base_Init(&htim7));irq(TIM7_IRQn);
- hi2c2.Instance=I2C2;hi2c2.Init.ClockSpeed=400000;hi2c2.Init.DutyCycle=I2C_DUTYCYCLE_2;hi2c2.Init.AddressingMode=I2C_ADDRESSINGMODE_7BIT;ck(HAL_I2C_Init(&hi2c2));
+ hi2c2.Instance=I2C2;hi2c2.Init.ClockSpeed=100000;hi2c2.Init.DutyCycle=I2C_DUTYCYCLE_2;hi2c2.Init.AddressingMode=I2C_ADDRESSINGMODE_7BIT;ck(HAL_I2C_Init(&hi2c2));
  irq(I2C2_EV_IRQn);irq(I2C2_ER_IRQn);
  uart(&huart1,USART1,460800);uart(&huart3,USART3,115200);
  lidar_dma.Instance=DMA2_Stream2;lidar_dma.Init.Channel=DMA_CHANNEL_4;lidar_dma.Init.Direction=DMA_PERIPH_TO_MEMORY;lidar_dma.Init.MemInc=DMA_MINC_ENABLE;lidar_dma.Init.PeriphDataAlignment=DMA_PDATAALIGN_BYTE;lidar_dma.Init.MemDataAlignment=DMA_MDATAALIGN_BYTE;lidar_dma.Init.Mode=DMA_CIRCULAR;lidar_dma.Init.Priority=DMA_PRIORITY_HIGH;ck(HAL_DMA_Init(&lidar_dma));__HAL_LINKDMA(&huart1,hdmarx,lidar_dma);
