@@ -56,8 +56,12 @@
 #define MOTOR_RUN_DUTY 0.14f
 #define MOTOR_KICK_MS 350u
 #define MOTOR_KICK_DUTY 0.32f
-#define RIGHT_PIVOT_ASSIST_DELAY_MS 150u
-#define RIGHT_PIVOT_ASSIST_DUTY 0.44f
+/* PWM floors at the bridge, after individual motor trim. */
+#define LOW_SPEED_ASSIST_DELAY_MS 150u
+#define LOW_SPEED_ASSIST_FULL_MS 550u
+#define LOW_SPEED_ASSIST_END_MS 850u
+#define LOW_SPEED_ASSIST_INITIAL_DUTY .44f
+#define LOW_SPEED_ASSIST_PEAK_DUTY .52f
 #define HEADING_KP 2.0f
 #define HEADING_KI 0.0f
 #define HEADING_KD 0.05f

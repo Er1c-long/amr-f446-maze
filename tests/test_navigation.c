@@ -10,7 +10,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[60];
+volatile uint32_t test_result[62];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -195,15 +195,15 @@ void run_tests(void){
  test_result[34]=floor_start(0,true);
  test_result[35]=floor_start(1,true);
  WheelStart kick={0};
- test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f,false)!=MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,5649,.08f,0,.5f,false)!=.5f ||
-                 maze_start_duty(&kick,5650,.08f,0,.1f,false)!=.1f ||
-                 maze_start_duty(&kick,7300,.08f,0,.1f,false)!=.1f;
- test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f,false)!=.12f ||
-                 maze_start_duty(&kick,7400,.08f,0,.1f,false)!=MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,7410,0,0,0,false)!=0;
- test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f,false)!=-MOTOR_KICK_DUTY ||
-                 maze_start_duty(&kick,7510,-.07f,-.025f,-.18f,false)!=-.18f;
+ test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f,LEFT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,5649,.08f,0,.5f,LEFT_MOTOR_TRIM)!=.5f ||
+                 maze_start_duty(&kick,6150,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f ||
+                 maze_start_duty(&kick,7300,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f;
+ test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f,LEFT_MOTOR_TRIM)!=.12f ||
+                 maze_start_duty(&kick,7400,.08f,0,.1f,LEFT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7410,0,0,0,LEFT_MOTOR_TRIM)!=0;
+ test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f,LEFT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7510,-.07f,-.025f,-.18f,LEFT_MOTOR_TRIM)!=-.18f;
  /* The final field log contained frontier targets west of x=0. */
  nav_reset_maze();
  memset(nav_map,-10,sizeof nav_map);
@@ -274,20 +274,19 @@ void run_tests(void){
  /* Right encoder stopped after the clockwise return pivot began on the floor. */
  WheelStart pivot={0};
  test_result[47]=
-     maze_start_duty(&pivot,0,-.087f,0,-.20f,true)!=-MOTOR_KICK_DUTY ||
-     maze_start_duty(&pivot,149,-.087f,0,-.20f,true)!=-MOTOR_KICK_DUTY ||
-     maze_start_duty(&pivot,150,-.087f,0,-.20f,true)!=-RIGHT_PIVOT_ASSIST_DUTY ||
-     maze_start_duty(&pivot,160,-.087f,0,-.20f,false)!=-MOTOR_KICK_DUTY ||
-     maze_start_duty(&pivot,170,-.087f,-.008f,-.20f,true)!=-MOTOR_KICK_DUTY ||
-     maze_start_duty(&pivot,350,-.087f,0,-.20f,true)!=-.20f ||
-     maze_start_duty(&pivot,1500,-.087f,0,-.20f,true)!=-.20f ||
-     maze_start_duty(&pivot,1510,0,0,0,true)!=0;
- /* Right wheel changes from reversing to forward at the final left pivot.
-    Wait for coast-down, boost in the requested direction, release on motion. */
- test_result[47] |= maze_start_duty(&pivot,2000,.087f,-.09f,.1f,true)!=.1f ||
-                    maze_start_duty(&pivot,2100,.087f,0,.1f,true)!=MOTOR_KICK_DUTY ||
-                    maze_start_duty(&pivot,2250,.087f,0,.1f,true)!=RIGHT_PIVOT_ASSIST_DUTY ||
-                    maze_start_duty(&pivot,2260,.087f,.02f,.1f,true)!=.1f;
+     maze_start_duty(&pivot,0,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,149,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,150,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-LOW_SPEED_ASSIST_INITIAL_DUTY ||
+     maze_start_duty(&pivot,550,-.087f,0,-.20f,RIGHT_MOTOR_TRIM)!=-LOW_SPEED_ASSIST_PEAK_DUTY ||
+     maze_start_duty(&pivot,560,-.087f,-.008f,-.20f,RIGHT_MOTOR_TRIM)!=-.20f ||
+     maze_start_duty(&pivot,850,-.087f,0,-.20f,RIGHT_MOTOR_TRIM)!=-.20f ||
+     maze_start_duty(&pivot,1500,-.087f,0,-.20f,RIGHT_MOTOR_TRIM)!=-.20f ||
+     maze_start_duty(&pivot,1510,0,0,0,RIGHT_MOTOR_TRIM)!=0;
+ /* A reversing wheel must coast down before assistance in the new direction. */
+ test_result[47] |= maze_start_duty(&pivot,2000,.087f,-.09f,.1f,RIGHT_MOTOR_TRIM)!=.1f ||
+                    maze_start_duty(&pivot,2100,.087f,0,.1f,RIGHT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+                    maze_start_duty(&pivot,2250,.087f,0,.1f,RIGHT_MOTOR_TRIM)!=LOW_SPEED_ASSIST_INITIAL_DUTY ||
+                    maze_start_duty(&pivot,2260,.087f,.02f,.1f,RIGHT_MOTOR_TRIM)!=.1f;
  test_result[48]=!reverse_corner_without_scans();
  NavPose arc={.35f,.35f,-PI/4};
  nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
@@ -409,5 +408,23 @@ void run_tests(void){
  for(unsigned a=271;a<=273;a++)scan.mm[a]=894;
  for(unsigned i=17;i<=48;i++){scan.tick=i*100;nav_scan(&scan,false);}
  test_result[59]|=nav_map[27*64+36]>=8;
+ /* Field runs 2 and 3: 60 mm/s near a wall end. Physical PWM is
+    calibrated per bridge, including when just one wheel is stationary. */
+ WheelStart slow_l={0},slow_r={0};
+ maze_start_duty(&slow_l,100,.060f,0,.20f,LEFT_MOTOR_TRIM);
+ maze_start_duty(&slow_r,100,.060f,0,.20f,RIGHT_MOTOR_TRIM);
+ float l_pwm=maze_start_duty(&slow_l,650,.060f,0,.20f,LEFT_MOTOR_TRIM)*LEFT_MOTOR_TRIM;
+ float r_pwm=maze_start_duty(&slow_r,650,.060f,0,.20f,RIGHT_MOTOR_TRIM)*RIGHT_MOTOR_TRIM;
+ test_result[60]=fabsf(l_pwm-LOW_SPEED_ASSIST_PEAK_DUTY)>.0001f ||
+                 fabsf(r_pwm-l_pwm)>.0001f ||
+                 maze_start_duty(&slow_l,660,.060f,.016f,.20f,LEFT_MOTOR_TRIM)!=.20f ||
+                 maze_start_duty(&slow_r,660,.060f,0,.20f,RIGHT_MOTOR_TRIM)!=LOW_SPEED_ASSIST_PEAK_DUTY;
+ /* Blocked wheel: no rearming on the same request; STOP drops the boost.
+    The successful run progressed to a fast arc; it needs no extended kick. */
+ test_result[61]=maze_start_duty(&slow_r,950,.060f,0,.20f,RIGHT_MOTOR_TRIM)!=.20f ||
+                 maze_start_duty(&slow_r,1600,.060f,0,.20f,RIGHT_MOTOR_TRIM)!=.20f ||
+                 maze_start_duty(&slow_r,1610,0,0,0,RIGHT_MOTOR_TRIM)!=0;
+ maze_start_duty(&slow_r,1700,.280f,0,.20f,RIGHT_MOTOR_TRIM);
+ test_result[61]|=maze_start_duty(&slow_r,2250,.280f,0,.20f,RIGHT_MOTOR_TRIM)!=.20f;
  test_done=0x50415353;
 }
