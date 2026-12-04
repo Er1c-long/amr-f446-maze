@@ -709,6 +709,10 @@ static void control_task(void *arg){
     ur+=clip(right/.08f,-1,1)*MOTOR_RUN_DUTY;
     /* Release the breakaway boost independently once each wheel is moving. */
     if(autonomous){
+     if(imu_ready && sample_age(imu_stamp)<40){
+      float adjust=straight_yaw_duty(v,w,gyro_rate);
+      ul-=adjust;ur+=adjust;
+     }
      ul=maze_start_duty(&left_start,now,left,s.vl,ul,LEFT_MOTOR_TRIM);
      ur=maze_start_duty(&right_start,now,right,s.vr,ur,RIGHT_MOTOR_TRIM);
     }else if(now-nav_start<MOTOR_KICK_MS){

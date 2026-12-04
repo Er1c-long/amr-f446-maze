@@ -31,8 +31,8 @@ static bool maze_coordinates;
 static uint8_t course_cells[25];
 static unsigned course_count;
 static bool had_mapped_route;
-/* One sample per 6 cm for a full outbound leg at its configured speed. */
-static XY outbound_trace[1242]; /* 120 s at 0.62 m/s plus endpoints */
+/* At most one sample per 100 ms plan over the 120 s outbound time limit. */
+static XY outbound_trace[1242];
 static unsigned trace_count;
 
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
@@ -63,10 +63,17 @@ static void inflate(void){
  }
 }
 static unsigned goal_distance(int i){return abs(i%NAV_W-goal_cell%NAV_W)+abs(i/NAV_W-goal_cell/NAV_W);}
-static unsigned goal_slack;
+static bool diagonal_route;
+static bool traversable(int i){return !isblocked(i) && nav_map[i]<=FREE;}
 static unsigned score(int i){
- unsigned d=goal_distance(i);
- return costs[i]+(frontier_search || d<=goal_slack ? 0 : d-goal_slack);
+ if(frontier_search)return costs[i];
+ if(diagonal_route){
+  int dx=abs(i%NAV_W-goal_cell%NAV_W),dy=abs(i/NAV_W-goal_cell/NAV_W);
+  /* Any accepted arrival cell is within three axial steps of the goal. */
+  int h=10*(dx+dy)-6*(dx<dy?dx:dy)-30;
+  return costs[i]+(h>0?h:0);
+ }
+ return costs[i]+goal_distance(i);
 }
 static void swapheap(unsigned a,unsigned b){uint16_t t=heap[a];heap[a]=heap[b];heap[b]=t;positions[heap[a]]=(int16_t)a;positions[heap[b]]=(int16_t)b;}
 static void up(unsigned p){while(p){unsigned q=(p-1)/2;if(score(heap[q])<=score(heap[p]))break;swapheap(p,q);p=q;}}
@@ -92,6 +99,9 @@ static bool sight(NavPose p,XY target,bool comfort){
  for(int n=0;n<2*NAV_W;n++){
   if(isblocked(i)||nav_map[i]>FREE||(comfort&&(near_wall[i/8]&(1u<<(i%8)))))return false;
   if(i==end)return true;
+  if(i%NAV_W!=end%NAV_W && i/NAV_W!=end/NAV_W && fabsf(tx-ty)<1e-5f){
+   if(!traversable(i+sx)||!traversable(i+sy*NAV_W))return false;
+  }
   if(i/NAV_W==end/NAV_W || (i%NAV_W!=end%NAV_W && tx<ty)){i+=sx;tx+=stepx;}
   else {i+=sy*NAV_W;ty+=stepy;}
  }
@@ -120,7 +130,7 @@ static void begin_course_leg(NavPose p,float x,float y){
 static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool exit_region,float *wx,float *wy){
  int start=cell(p.x,p.y);goal_cell=cell(gx,gy);frontier_search=search_frontier;
  /* An accepted exit cell centre can differ by at most three Manhattan steps. */
- goal_slack=exit_region?3:0;
+ diagonal_route=exit_region;
  nav_status.plan_count++;nav_status.path_cells=0;
  if(start<0||goal_cell<0||isblocked(start)||nav_map[start]>FREE)return false;
  if(!search_frontier && !exit_region && (isblocked(goal_cell)||nav_map[goal_cell]>FREE))return false;
@@ -159,23 +169,48 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
    unsigned rank=costs[i]+2*remaining+(forward<0?12:0)+(dx*dx+dy*dy<.25f*.25f?15:0);
    if(rank<best_frontier){best_frontier=rank;found=i;}
   }
-  int x=i%NAV_W,y=i/NAV_W;int next[4]={x?i-1:-1,x<NAV_W-1?i+1:-1,y?i-NAV_W:-1,y<NAV_W-1?i+NAV_W:-1};
-  for(unsigned k=0;k<4;k++){int j=next[k];if(isblocked(j)||nav_map[j]>FREE||positions[j]==-2)continue;uint16_t c=costs[i]+1+(exit_region && (near_wall[j/8]&(1u<<(j%8))) ? 2 : 0);if(c<costs[j]){costs[j]=c;parents[j]=(uint16_t)i;push(j);}}
+  static const int8_t dx[]={-1,1,0,0,-1,1,-1,1},dy[]={0,0,-1,1,-1,-1,1,1};
+  for(unsigned k=0;k<(diagonal_route?8u:4u);k++){
+   int x=i%NAV_W+dx[k],y=i/NAV_W+dy[k];
+   if(x<0||x>=NAV_W||y<0||y>=NAV_W)continue;
+   int j=y*NAV_W+x;
+   if(!traversable(j)||positions[j]==-2)continue;
+   if(k>=4 && (!traversable(i+dx[k])||!traversable(i+dy[k]*NAV_W)))continue;
+   unsigned cost=costs[i]+(diagonal_route?(k>=4?14:10):1);
+   if(cost<costs[j]){costs[j]=cost;parents[j]=(uint16_t)i;push(j);}
+  }
  }
  /* A wall margin can separate every reachable cell from the unknown cells.
     Advance only along a known clear path, and only for measurable progress. */
  if(found<0)found=approach;
  nav_status.expanded=count;if(found<0)return false;
- XY end=center(found);nav_status.goal_x=end.x;nav_status.goal_y=end.y;nav_status.path_cells=costs[found];
+ XY end=center(found);nav_status.goal_x=end.x;nav_status.goal_y=end.y;nav_status.path_cells=0;
+ for(int i=found;i!=start;i=parents[i])nav_status.path_cells++;
  if(exit_region && sight(p,end,true)){
-  *wx=found==goal_cell?gx:end.x;
-  *wy=found==goal_cell?gy:end.y;
+  *wx=end.x;
+  *wy=end.y;
   return true;
  }
  if(found==start){*wx=gx;*wy=gy;return true;}
  int chosen=-1,i=found;
  for(unsigned k=0;k<NAV_CELLS&&i!=start;k++){
-  XY q=center(i);if(hypotf(q.x-p.x,q.y-p.y)<=.35f&&sight(p,q,false)){chosen=i;break;}
+  XY q=center(i);
+  float dx=q.x-p.x,dy=q.y-p.y;
+  /* Look farther down a verified straight before the next corner. */
+  if(maze_coordinates && dx*heading_x+dy*heading_y>.35f){
+   /* Retain the axle's transverse coordinate on a cardinal A* run.
+      Grid-centre quantisation alone must not steer a straight corridor. */
+   XY along=q;
+   if(i%NAV_W==start%NAV_W && fabsf(heading_x)<.08f)along.x=p.x;
+   else if(i/NAV_W==start/NAV_W && fabsf(heading_y)<.08f)along.y=p.y;
+   else along=(XY){p.x,p.y};
+   if((along.x!=p.x || along.y!=p.y) && sight(p,along,false)){
+    *wx=along.x;*wy=along.y;return true;
+   }
+  }
+  float distance=hypotf(dx,dy);
+  if((exit_region && distance<=.70f && sight(p,q,true)) ||
+     (distance<=.35f && sight(p,q,false))){chosen=i;break;}
   if(parents[i]==INF)return false;
   i=parents[i];
  }
@@ -442,7 +477,7 @@ static void reverse_trace(NavPose p,uint32_t tick,float limit){
  /* Consume consecutive samples only; crossing an older segment cannot skip a loop. */
  XY target=outbound_trace[trace_count-1];
  float distance=hypotf(target.x-p.x,target.y-p.y);
- while(trace_count>1 && distance<.13f){
+ while(trace_count>1 && distance<.11f){
   --trace_count;
   target=outbound_trace[trace_count-1];
   distance=hypotf(target.x-p.x,target.y-p.y);
@@ -462,34 +497,49 @@ static void reverse_trace(NavPose p,uint32_t tick,float limit){
  float error=wrap(atan2f(p.y-target.y,p.x-target.x)-p.h);
  nav_status.w=clampf(3.0f*error,-MAX_OMEGA_RADPS,MAX_OMEGA_RADPS);
  if(fabsf(error)>.65f){nav_status.drive_reason=WAIT_HEADING;return;}
- /* Measure the recorded straight behind us. Reserve one planner period
+ /* Measure the recorded straight behind us. Reserve command expiry time
     plus braking distance before the home position or a change in direction. */
  float straight=0;
+ bool home_in_sight=false;
  float forward_x=cosf(p.h),forward_y=sinf(p.h);
- for(unsigned i=trace_count;i>0 && straight<1.0f;i--){
+ for(unsigned i=trace_count;i>0 && straight<1.5f;i--){
   float dx=p.x-outbound_trace[i-1].x,dy=p.y-outbound_trace[i-1].y;
   float along=dx*forward_x+dy*forward_y;
-  if(along<=straight || fabsf(dx*forward_y-dy*forward_x)>.04f)break;
+  if(along<=straight || fabsf(dx*forward_y-dy*forward_x)>.035f)break;
   straight=along;
+  home_in_sight=(i==1);
  }
  float speed=clampf(limit,0,NAV_RETURN_MAX_MPS);
- float cruise=MAX_SPEED_MPS;
+ const float corner_speed=.38f-.16f*clampf((fabsf(error)-.20f)/.25f,0,1);
+ float cruise=corner_speed;
  if(fabsf(error)<.20f && straight>.13f){
-  float reserve=fmaxf(0,straight-.13f-.1f*speed);
-  cruise=sqrtf(MAX_SPEED_MPS*MAX_SPEED_MPS+2*NAV_BRAKE_MPS2*reserve);
+  float reserve=fmaxf(0,straight-.11f);
+  float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
+  cruise=fmaxf(corner_speed,sqrtf(corner_speed*corner_speed+2*NAV_BRAKE_MPS2*reserve+delay*delay)-delay);
+ }
+ if(home_in_sight){
+  float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
+  float remaining=fmaxf(0,straight-.025f);
+  cruise=fminf(cruise,sqrtf(delay*delay+2*NAV_BRAKE_MPS2*remaining)-delay);
  }
  speed=fminf(speed,cruise);
  if(trace_count==1)speed=fminf(speed,1.8f*distance);
+ /* Aim along the reverse trace with curvature scaled to the actual target distance. */
+ nav_status.w=clampf(fminf(4.5f,2*speed/fmaxf(distance,.11f))*sinf(error),-MAX_OMEGA_RADPS,MAX_OMEGA_RADPS);
  nav_status.v=-speed*cosf(error);
 }
 void nav_step(NavPose p,uint32_t tick,float limit){
- bool was_straight=nav_status.v>0 && fabsf(nav_status.w)<.01f;
+ float previous_speed=nav_status.v;
+ bool was_straight=previous_speed>0 && fabsf(nav_status.w)<.20f;
  nav_status.lookahead_valid=0;
  nav_status.v=nav_status.w=0;
  if(nav_status.state==NAV_AT_EXIT){if(tick-mission_start-nav_status.exit_ms>=1000)nav_return(tick);else return;}
  if(!nav_active())return;
  nav_status.drive_reason=DRIVE_OK;
- if(nav_status.state==NAV_RETURN){reverse_trace(p,tick,limit);return;}
+ if(nav_status.state==NAV_RETURN){
+  reverse_trace(p,tick,fminf(limit,fmaxf(MAX_SPEED_MPS,-previous_speed+.08f)));
+  return;
+ }
  XY last=outbound_trace[trace_count-1];
  if(hypotf(p.x-last.x,p.y-last.y)>=.06f){
   if(trace_count==sizeof outbound_trace/sizeof outbound_trace[0]){
@@ -538,7 +588,16 @@ void nav_step(NavPose p,uint32_t tick,float limit){
   nav_status.state=NAV_TO_EXIT;
   /* A visible adjacent course centre is a stable steering target. A* still
      supplies the lookahead when an occupied or unknown cell cuts the line. */
-  if(!mapped_exit && course_count && sight(p,(XY){gx,gy},false)){wx=gx;wy=gy;}
+  if(!mapped_exit && course_count && sight(p,(XY){gx,gy},false)){
+   wx=gx;wy=gy;
+   /* Consecutive course cells on the same visible axis share a braking horizon. */
+   for(unsigned j=1;j<course_count;j++){
+    XY next={course_axis(course_cells[j]%5),course_axis(course_cells[j]/5)};
+    if(fabsf(next.x-p.x)>.07f && fabsf(next.y-p.y)>.07f)break;
+    if((next.x-wx)*(wx-p.x)+(next.y-wy)*(wy-p.y)<=0 || !sight(p,next,true))break;
+    wx=next.x;wy=next.y;
+   }
+  }
  }
  if(!ok && tick-last_progress<=15000 && leave_rounded_margin(p,limit)){blocked_runs=0;return;}
  if(!ok){nav_status.drive_reason=WAIT_PATH;if(++blocked_runs>=30)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
@@ -553,7 +612,8 @@ void nav_step(NavPose p,uint32_t tick,float limit){
   float distance=hypotf(wx-p.x,wy-p.y);
   float delay=NAV_COMMAND_TIMEOUT_MS*.001f;
   float reaction=NAV_BRAKE_MPS2*delay;
-  float cruise=fminf(limit,sqrtf(reaction*reaction+2*NAV_BRAKE_MPS2*distance)-reaction);
+  float cruise=fminf(fminf(limit,previous_speed+.08f),
+                     sqrtf(reaction*reaction+2*NAV_BRAKE_MPS2*distance)-reaction);
   float stop=cruise*delay+cruise*cruise/(2*NAV_BRAKE_MPS2);
   if(cruise>NAV_MANEUVER_MAX_MPS && straight_cruise_clear(p,stop)){
    nav_status.v=cruise;
@@ -568,12 +628,17 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  float turn_limit=angle<=.55f ? fminf(limit,NAV_MANEUVER_MAX_MPS) : angle<=1.05f ? fminf(limit,NAV_ARC_MAX_MPS) :
                   angle<=1.60f ? fminf(limit,NAV_TIGHT_ARC_MAX_MPS) : 0.0f;
  const float speeds[]={0.0f,turn_limit,fminf(turn_limit,MAX_SPEED_MPS),
-                       fminf(turn_limit,.20f),fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
+                       fminf(turn_limit,.24f),fminf(turn_limit,.20f),fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
  float moving_quality=-1e9f,moving_v=0,moving_w=0;
  for(unsigned vi=0;vi<sizeof speeds/sizeof speeds[0];vi++){
   if(vi && speeds[vi]==speeds[vi-1])continue;
-  for(int wi=-4;wi<=4;wi++){
+  for(int wi=-4;wi<=5;wi++){
   float v=speeds[vi],w=wi*NAV_OUTBOUND_MAX_OMEGA/4,clear=0;
+  /* Resolve small tracking errors without alternating fixed-rate left/right turns. */
+  if(wi==5){
+   if(v<=0 || angle>=.16f || angle<.005f)continue;
+   w=2.0f*error;
+  }
   /* Reserve the slowest angular step for moving arcs. A pivot at twice
      that rate clears the 25 mm/s wheel breakaway threshold with margin. */
   if(v==0 && abs(wi)==1)continue;

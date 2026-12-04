@@ -16,6 +16,14 @@ typedef struct {
     bool turning;
 } IdleTurn;
 
+/* Differential duty corrects measured yaw-rate error on fast, nearly
+   straight moves. Sign is in chassis coordinates, also when reversing. */
+static inline float straight_yaw_duty(float v,float w,float measured_rate)
+{
+    if (fabsf(v)<.18f || fabsf(w)>.32f) return 0;
+    return fmaxf(-.05f,fminf(.05f,.10f*(w-measured_rate)));
+}
+
 /* Right wheel sweeps a radius half a wheelbase outside the axle midpoint. */
 static inline float axle_travel_from_right(float right_travel, float yaw_step)
 {

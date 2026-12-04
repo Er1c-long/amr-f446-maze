@@ -10,7 +10,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[62];
+volatile uint32_t test_result[65];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -426,5 +426,45 @@ void run_tests(void){
                  maze_start_duty(&slow_r,1610,0,0,0,RIGHT_MOTOR_TRIM)!=0;
  maze_start_duty(&slow_r,1700,.280f,0,.20f,RIGHT_MOTOR_TRIM);
  test_result[61]|=maze_start_duty(&slow_r,2250,.280f,0,.20f,RIGHT_MOTOR_TRIM)!=.20f;
+ /* Clear, long straight: ramp to the cruise cap; shrink the permitted
+    speed when the braking horizon ends. Stale scans must stop immediately. */
+ NavPose lane={.35f,.35f,0};
+ nav_reset_maze();room(lane,lane,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(lane,2.45f,.35f,100);
+ for(unsigned tick=100;tick<=1300;tick+=100){
+  nav_status.scan_tick=tick;
+  nav_step(lane,tick,NAV_OUTBOUND_MAX_MPS);
+ }
+ test_result[62]=fabsf(nav_status.v-NAV_OUTBOUND_MAX_MPS)>.001f;
+ lane.x=2.0f;
+ room(lane,lane,1400,false);
+ nav_step(lane,1400,NAV_OUTBOUND_MAX_MPS);
+ test_result[62]|=nav_status.v>=.62f;
+ nav_step(lane,1800,NAV_OUTBOUND_MAX_MPS);
+ test_result[62]|=nav_status.v!=0 || nav_status.w!=0;
+ /* Same yaw disturbance needs the same chassis torque in either direction. */
+ test_result[63]=straight_yaw_duty(.30f,0,.18f)>=0 ||
+                 straight_yaw_duty(-.30f,0,.18f)>=0 ||
+                 straight_yaw_duty(-.30f,0,-.18f)<=0 ||
+                 straight_yaw_duty(.30f,1,0)!=0 ||
+                 straight_yaw_duty(.06f,0,.8f)!=0 ||
+                 fabsf(straight_yaw_duty(.70f,0,2))>.051f;
+ /* A diagonal-only chain touching at grid vertices is not a passage.
+    Open both flanks of each crossing and the same goal becomes reachable. */
+ NavPose diagonal={.385f,.385f,PI/4};
+ nav_reset_maze();room(diagonal,diagonal,100,false);
+ memset(nav_map,0,sizeof nav_map);
+ int first=(int)((diagonal.y-NAV_MIN_Y)/NAV_RES)*NAV_W+(int)((diagonal.x-NAV_MIN_X)/NAV_RES);
+ for(int i=0;i<=7;i++)nav_map[first+i*(NAV_W+1)]=-10;
+ nav_start(diagonal,.875f,.875f,100);
+ nav_step(diagonal,100,MAX_SPEED_MPS);
+ test_result[64]=nav_status.state==NAV_TO_EXIT;
+ for(int i=0;i<7;i++){
+  nav_map[first+i*(NAV_W+1)+1]=-10;
+  nav_map[first+i*(NAV_W+1)+NAV_W]=-10;
+ }
+ nav_step(diagonal,200,MAX_SPEED_MPS);
+ test_result[64]|=nav_status.state!=NAV_TO_EXIT || !nav_status.lookahead_valid ||
+                  hypotf(nav_status.lookahead_x-.875f,nav_status.lookahead_y-.875f)>.01f;
  test_done=0x50415353;
 }
