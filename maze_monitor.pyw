@@ -176,12 +176,15 @@ class Monitor:
             if any(i not in range(5) for i in cell):raise ValueError
         except ValueError:
             self.notice.set("起点 X、Y 应为 0 至 4 的整数");return
-        if not messagebox.askokcancel("对齐起点",f"请把车轴中点放在 {cell} 格中心，车头朝 +Y。\n确认将重设主板位姿并重新建图，车辆保持停车。",parent=self.root):return
+        reuse=messagebox.askyesnocancel("对齐起点",f"请把车轴中点放在 {cell} 格中心，车头朝 +Y。\n是：沿用本次通电的迷宫地图\n否：更换场地，清图后重新建图",parent=self.root)
+        if reuse is None:return
         if (not self.healthy(time.monotonic()) or self.nav[9] or self.pose[4]==1 or
                 self.active or self.waiting or self.pending_home or self.steps):return
         self.confirmed_home=None
         self.target=None
-        self.steps=[("STOP",2,0),(f"HOME {cell[0]} {cell[1]}",19,0)]
+        self.steps=[("STOP",2,0)]
+        if not reuse:self.steps.append(("CLEAR",7,0))
+        self.steps.append((f"HOME {cell[0]} {cell[1]}",19,0))
         self.notice.set("正在对齐，等待主板回传起点位姿")
 
     def start(self):

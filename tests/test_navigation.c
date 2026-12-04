@@ -5,8 +5,9 @@
 #include <math.h>
 #include <string.h>
 #define PI 3.14159265358979323846f
+#include "exit_20261204.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[51];
+volatile uint32_t test_result[54];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -288,10 +289,10 @@ void run_tests(void){
  NavPose arc={.35f,.35f,-PI/4};
  nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49]=nav_status.v<=0 || nav_status.v>.18f || nav_status.w<=0;
+ test_result[49]=nav_status.v<=0 || nav_status.v>NAV_ARC_MAX_MPS || nav_status.w<=0;
  arc.h=-PI/2;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49] |= nav_status.v<=0 || nav_status.v>.10f || nav_status.w<=0;
+ test_result[49] |= nav_status.v<=0 || nav_status.v>NAV_TIGHT_ARC_MAX_MPS || nav_status.w<=0;
  arc.h=PI;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
  test_result[49] |= nav_status.v!=0;
@@ -305,5 +306,48 @@ void run_tests(void){
  test_result[50] |= hops!=5 || route[0]!=1;
  hops=course_path(0,11,PI/2,route);
  test_result[50] |= hops!=5 || route[0]!=5;
+ /* Only a fresh, aligned, mapped straight can use the high-speed profile. */
+ NavPose east={.35f,.35f,0};
+ nav_reset_maze();room(east,east,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(east,1.05f,.35f,100);
+ nav_step(east,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[51]=nav_status.v>NAV_MANEUVER_MAX_MPS;
+ room(east,east,200,false);
+ nav_step(east,200,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v<=NAV_MANEUVER_MAX_MPS || nav_status.v>NAV_OUTBOUND_MAX_MPS || nav_status.w!=0;
+ nav_step(east,400,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
+ /* A live return inside the straight stopping corridor revokes cruise even
+    before repeated hits can mark that endpoint occupied in the map. */
+ scan.mm[180]=350;scan.tick=450;nav_scan(&scan,false);
+ nav_step(east,450,NAV_OUTBOUND_MAX_MPS);
+ test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
+ /* Last stopped pose and occupancy from the Dec 4 field log. */
+ NavPose stalled={1.728f,2.649f,-1.384f};
+ nav_reset_maze();
+ NavScan field={.pose=stalled,.tick=100};
+ for(unsigned a=0;a<90;a++)field.mm[4*a]=exit_ranges[a];
+ nav_scan(&field,false);
+ for(int y=0;y<64;y++)for(int x=0;x<64;x++)
+  nav_map[y*64+x]=exit_rows[y][x]=='2'?20:exit_rows[y][x]=='1'?-10:0;
+ nav_start(stalled,1.75f,2.45f,100);
+ nav_step(stalled,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[52]=nav_status.state!=NAV_TO_EXIT || !nav_status.lookahead_valid ||
+    (!nav_status.v && !nav_status.w) || hypotf(nav_status.goal_x-1.75f,nav_status.goal_y-2.45f)>=.12f;
+ /* Integrate commands in this frozen world map through the arrival event. */
+ for(unsigned tick=200;tick<=10100 && nav_active();tick+=100){
+  float dh=.1f*nav_status.w;
+  stalled.x+=.1f*nav_status.v*cosf(stalled.h+.5f*dh);
+  stalled.y+=.1f*nav_status.v*sinf(stalled.h+.5f*dh);
+  stalled.h+=dh;
+  nav_status.scan_tick=tick;
+  nav_step(stalled,tick,NAV_OUTBOUND_MAX_MPS);
+ }
+ test_result[52]|=nav_status.state!=NAV_AT_EXIT;
+ int wall=42*64+35;
+ nav_align_maze();
+ test_result[53]=nav_map[wall]<8 || nav_active() || nav_status.scan_tick!=0;
+ nav_reset();nav_align_maze();
+ test_result[53]|=nav_map[wall]!=0;
  test_done=0x50415353;
 }

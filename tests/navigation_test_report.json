@@ -1,6 +1,6 @@
 {
   "completed": true,
-  "navigation_checks": 51,
+  "navigation_checks": 54,
   "failed": [],
   "replay_columns": [
     "final_state",
@@ -17,8 +17,8 @@
     ],
     "second_start": [
       1,
-      4,
       0,
+      30,
       30
     ],
     "second_with_150mm_wall": [
@@ -31,7 +31,7 @@
       2,
       0,
       30,
-      0
+      8
     ],
     "dec03_front_cable_start": [
       6,
@@ -61,7 +61,7 @@
   },
   "left_start_replay": {
     "moving_first_3s": 30,
-    "moving": 115,
+    "moving": 110,
     "total": 170
   },
   "hardware_validated": false
