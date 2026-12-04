@@ -11,6 +11,7 @@
 /* Measure the full circumscribed body radius, including protruding wheels. */
 #define ROBOT_RADIUS_M .165f /* Bounds: front .08, rear .13, left/right .10 m. */
 #define NAV_MARGIN_M .035f
+#define MAZE_WALL_THICKNESS_M .005f /* Physical panel, centred on a course grid edge. */
 #define NAV_BRAKE_MPS2 .30f
 #define LIDAR_X_M .025f /* Measured forward of drive axle midpoint. */
 #define LIDAR_Y_M 0.0f

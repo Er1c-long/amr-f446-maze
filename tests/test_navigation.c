@@ -6,8 +6,9 @@
 #include <string.h>
 #define PI 3.14159265358979323846f
 #include "exit_20261204.inc"
+#include "wall_end_20261204.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[54];
+volatile uint32_t test_result[57];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -349,5 +350,33 @@ void run_tests(void){
  test_result[53]=nav_map[wall]<8 || nav_active() || nav_status.scan_tick!=0;
  nav_reset();nav_align_maze();
  test_result[53]|=nav_map[wall]!=0;
+ /* Last pose before fault 64 at the wall end. Cross the inflation boundary
+    and hand control back to the regular planner on the recorded map. */
+ NavPose tip={.902f,2.105f,1.097f};
+ nav_reset_maze();
+ NavScan tip_scan={.pose=tip,.tick=100};
+ for(int a=0;a<90;a++)tip_scan.mm[4*a]=wall_end_ranges[a];
+ nav_scan(&tip_scan,false);
+ for(int y=0;y<64;y++)for(int x=0;x<64;x++)
+  nav_map[y*64+x]=wall_end_rows[y][x]=='2'?20:wall_end_rows[y][x]=='1'?-10:0;
+ nav_start(tip,1.75f,2.45f,100);
+ nav_step(tip,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[54]=nav_status.v<=0||nav_status.v>.06f||nav_status.w!=0;
+ NavPose away=tip;
+ for(unsigned tick=200;tick<=1100&&!nav_status.lookahead_valid;tick+=100){
+  away.x+=nav_status.v*.1f*cosf(away.h);away.y+=nav_status.v*.1f*sinf(away.h);
+  away.h+=nav_status.w*.1f;nav_status.scan_tick=tick;
+  nav_step(away,tick,NAV_OUTBOUND_MAX_MPS);
+ }
+ test_result[54]|=!nav_status.lookahead_valid||away.x<=tip.x;
+ tip.h=PI;nav_status.scan_tick=1200;nav_step(tip,1200,NAV_OUTBOUND_MAX_MPS);
+ test_result[55]=nav_status.v!=0;
+ tip.x-=.012f;nav_status.scan_tick=1300;nav_step(tip,1300,NAV_OUTBOUND_MAX_MPS);
+ test_result[55]|=nav_status.v!=0||nav_status.w!=0;
+ tip=tip_scan.pose;
+ tip_scan.mm[180]=150;tip_scan.tick=1400;nav_scan(&tip_scan,false);
+ nav_map[37*64+16]=20;
+ nav_step(tip,1400,NAV_OUTBOUND_MAX_MPS);
+ test_result[56]=nav_status.v!=0||nav_status.w!=0;
  test_done=0x50415353;
 }

@@ -11,22 +11,36 @@ static Wall walls[]={
  {1,4,1,5},{1,1,1,3},{1,1,2,1},{2,2,2,4},{2,4,4,4},
  {3,3,3,4},{2,2,4,2},{4,2,4,3},{3,1,4,1},{4,0,4,1}
 };
+/* Flat-ended panels, with the specified thickness perpendicular to the edge. */
+static void panel(Wall s,float *left,float *right,float *bottom,float *top){
+ float hx=s.x1==s.x2?.5f*MAZE_WALL_THICKNESS_M:0;
+ float hy=s.y1==s.y2?.5f*MAZE_WALL_THICKNESS_M:0;
+ *left=fminf(s.x1,s.x2)*.7f-hx;*right=fmaxf(s.x1,s.x2)*.7f+hx;
+ *bottom=fminf(s.y1,s.y2)*.7f-hy;*top=fmaxf(s.y1,s.y2)*.7f+hy;
+}
+static bool clip_axis(float p,float d,float low,float high,float *entry,float *exit){
+ if(fabsf(d)<1e-6f)return p>=low&&p<=high;
+ float a=(low-p)/d,b=(high-p)/d;
+ *entry=fmaxf(*entry,fminf(a,b));*exit=fminf(*exit,fmaxf(a,b));
+ return *entry<=*exit;
+}
 static float ray(float x,float y,float u,float v){
  float nearest=5;
  for(unsigned i=0;i<sizeof walls/sizeof *walls;i++){
-  Wall s=walls[i];float dx=(s.x2-s.x1)*.7f,dy=(s.y2-s.y1)*.7f;
-  float denom=u*dy-v*dx;if(fabsf(denom)<1e-6f)continue;
-  float ax=.7f*s.x1-x,ay=.7f*s.y1-y;
-  float t=(ax*dy-ay*dx)/denom,k=(ax*v-ay*u)/denom;
-  if(k>=0&&k<=1&&t>0&&t<nearest)nearest=t;
+  float left,right,bottom,top,entry=0,exit=nearest;
+  panel(walls[i],&left,&right,&bottom,&top);
+  if(clip_axis(x,u,left,right,&entry,&exit)&&clip_axis(y,v,bottom,top,&entry,&exit))
+   nearest=entry;
  }
  return nearest;
 }
 static float clearance(NavPose p){
  float m=10;
  for(unsigned i=0;i<sizeof walls/sizeof *walls;i++){
-  Wall s=walls[i];float x=fmaxf(s.x1*.7f,fminf(p.x,s.x2*.7f));
-  float y=fmaxf(s.y1*.7f,fminf(p.y,s.y2*.7f));
+  float left,right,bottom,top;
+  panel(walls[i],&left,&right,&bottom,&top);
+  float x=fmaxf(left,fminf(p.x,right));
+  float y=fmaxf(bottom,fminf(p.y,top));
   m=fminf(m,hypotf(x-p.x,y-p.y));
  }
  return m;

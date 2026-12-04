@@ -47,7 +47,7 @@ static void inflate(void){
   if(x<r||y<r||x>=NAV_W-r||y>=NAV_W-r)blocked[i/8]|=1u<<(i%8);
   if(maze_coordinates){
    XY q=center(i);
-   const float margin=ROBOT_RADIUS_M+NAV_MARGIN_M;
+   const float margin=ROBOT_RADIUS_M+NAV_MARGIN_M+.5f*MAZE_WALL_THICKNESS_M;
    if(q.x<margin||q.y<margin||q.x>3.5f-margin||q.y>3.5f-margin)
     blocked[i/8]|=1u<<(i%8);
   }
@@ -314,6 +314,59 @@ bool nav_return(uint32_t tick){
  progress_x=outbound_trace[trace_count-1].x;progress_y=outbound_trace[trace_count-1].y;
  blocked_runs=0;return true;}
 void nav_stop(void){nav_status.v=nav_status.w=0;if(nav_active()||nav_status.state==NAV_AT_EXIT)nav_status.state=NAV_STOPPED;}
+/* Only for an axle stranded in a rounded inflation cell. Check the entire
+   short segment against the occupied squares and the latest lidar surfaces. */
+static bool clear_wall_end_step(NavPose p,float heading){
+ const float length=1.5f*NAV_RES, clearance=ROBOT_RADIUS_M+NAV_MARGIN_M;
+ const float ux=cosf(heading),uy=sinf(heading);
+ const float ex=p.x+length*ux,ey=p.y+length*uy;
+ const float low_x=fminf(p.x,ex),high_x=fmaxf(p.x,ex);
+ const float low_y=fminf(p.y,ey),high_y=fmaxf(p.y,ey);
+ const float edge=clearance+.5f*MAZE_WALL_THICKNESS_M;
+ if(low_x<edge||low_y<edge||high_x>3.5f-edge||high_y>3.5f-edge||isblocked(cell(ex,ey)))return false;
+ int start=cell(p.x,p.y),lo=cell(low_x,low_y),hi=cell(high_x,high_y);
+ for(int y=lo/NAV_W;y<=hi/NAV_W;y++)for(int x=lo%NAV_W;x<=hi%NAV_W;x++)
+  if(nav_map[y*NAV_W+x]>FREE)return false;
+ int r=(int)ceilf(clearance/NAV_RES);
+ for(int y=lo/NAV_W-r-1;y<=hi/NAV_W+r+1;y++)for(int x=lo%NAV_W-r-1;x<=hi%NAV_W+r+1;x++){
+  if(x<0||y<0||x>=NAV_W||y>=NAV_W||nav_map[y*NAV_W+x]<OCC)continue;
+  XY q=center(y*NAV_W+x);
+  float dx=fmaxf(0,fmaxf(low_x-q.x,q.x-high_x)-.5f*NAV_RES);
+  float dy=fmaxf(0,fmaxf(low_y-q.y,q.y-high_y)-.5f*NAV_RES);
+  if(dx*dx+dy*dy<=clearance*clearance)return false;
+  int cx=x-start%NAV_W,cy=y-start/NAV_W;
+  if(cx*cx+cy*cy<=r*r){
+   float nx=p.x-clampf(p.x,q.x-.5f*NAV_RES,q.x+.5f*NAV_RES);
+   float ny=p.y-clampf(p.y,q.y-.5f*NAV_RES,q.y+.5f*NAV_RES);
+   if(nx*ux+ny*uy<=0)return false;
+  }
+ }
+ for(unsigned k=0;k<obstacle_n;k++){
+  float dx=obstacles[k].x-p.x,dy=obstacles[k].y-p.y;
+  float along=clampf(dx*ux+dy*uy,0,length);
+  dx-=along*ux;dy-=along*uy;
+  if(dx*dx+dy*dy<=clearance*clearance)return false;
+ }
+ return true;
+}
+static bool leave_rounded_margin(NavPose p,float limit){
+ int start=cell(p.x,p.y);
+ if(!maze_coordinates||start<0||!isblocked(start)||nav_map[start]>FREE||limit<=0)return false;
+ /* A 6 cm/s command expires and brakes well within the checked segment. */
+ if(clear_wall_end_step(p,p.h)){
+  nav_status.v=fminf(limit,.06f);
+  return true;
+ }
+ float turn=2*PI;
+ for(int i=0;i<4;i++){
+  float heading=i*.5f*PI,error=wrap(heading-p.h);
+  if(fabsf(error)<fabsf(turn)&&clear_wall_end_step(p,heading))turn=error;
+ }
+ if(turn==2*PI)return false;
+ nav_status.w=clampf(2*turn,-MAX_OMEGA_RADPS,MAX_OMEGA_RADPS);
+ nav_status.drive_reason=WAIT_HEADING;
+ return true;
+}
 static bool candidate(NavPose p,float v,float w,float *clearance){
  float x=p.x,y=p.y,h=p.h,minclear=4;
  /* Circular swept footprint, plus speed-dependent braking distance. */
@@ -449,6 +502,7 @@ void nav_step(NavPose p,uint32_t tick,float limit){
      supplies the lookahead when an occupied or unknown cell cuts the line. */
   if(!mapped_exit && course_count && sight(p,(XY){gx,gy},false)){wx=gx;wy=gy;}
  }
+ if(!ok && tick-last_progress<=15000 && leave_rounded_margin(p,limit)){blocked_runs=0;return;}
  if(!ok){nav_status.drive_reason=WAIT_PATH;if(++blocked_runs>=30)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
