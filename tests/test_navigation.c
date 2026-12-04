@@ -8,8 +8,9 @@
 #include "exit_20261204.inc"
 #include "wall_end_20261204.inc"
 #include "corridor_4_0.inc"
+#include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[58];
+volatile uint32_t test_result[60];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -390,5 +391,23 @@ void run_tests(void){
  nav_start(corridor,3.15f,.35f,100);
  nav_step(corridor,100,NAV_OUTBOUND_MAX_MPS);
  test_result[57]=nav_status.v<=0 && fabsf(nav_status.w)*WHEEL_BASE_M*.5f<=.025f;
+ /* Logged right wall tip shares a map cell with rays reaching the far wall. */
+ NavPose interior={1.900f,1.454f,1.555f};
+ nav_reset_maze();
+ memset(nav_map,-40,sizeof nav_map);
+ memset(&scan,0,sizeof scan);
+ scan.pose=interior;
+ memcpy(scan.mm,interior_wall_scan,sizeof interior_wall_scan);
+ for(unsigned i=1;i<=16;i++){scan.tick=i*100;nav_scan(&scan,false);}
+ test_result[58]=nav_map[27*64+36]<8 ||
+                 (nav_map[27*64+46]<8 && nav_map[28*64+46]<8);
+ /* Remove the old four-degree sample. Real returns either side must survive. */
+ nav_reset_maze();memset(nav_map,-40,sizeof nav_map);
+ scan.mm[272]=894;
+ for(unsigned i=1;i<=16;i++){scan.tick=i*100;nav_scan(&scan,false);}
+ test_result[59]=nav_map[27*64+36]<8;
+ for(unsigned a=271;a<=273;a++)scan.mm[a]=894;
+ for(unsigned i=17;i<=48;i++){scan.tick=i*100;nav_scan(&scan,false);}
+ test_result[59]|=nav_map[27*64+36]>=8;
  test_done=0x50415353;
 }

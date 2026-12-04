@@ -14,6 +14,7 @@ NavStatus nav_status;
 static uint16_t costs[NAV_CELLS],parents[NAV_CELLS],heap[NAV_CELLS];
 static int16_t positions[NAV_CELLS];
 static uint8_t blocked[NAV_CELLS/8];
+static uint8_t scan_hits[NAV_CELLS/8];
 static uint8_t near_wall[NAV_CELLS/8];
 static unsigned heap_size;
 static int goal_cell;static bool frontier_search;
@@ -195,7 +196,16 @@ static void ray(float x0,float y0,float x1,float y1,bool hit){
   b=cell(x0+t*vx,y0+t*vy);hit=false;if(b<0)return;
  }
  int x=a%NAV_W,y=a/NAV_W,ex=b%NAV_W,ey=b/NAV_W,dx=abs(ex-x),dy=-abs(ey-y),sx=x<ex?1:-1,sy=y<ey?1:-1,e=dx+dy;
- for(;;){int i=y*NAV_W+x;if(x==ex&&y==ey){evidence(i,hit?6:-2);break;}evidence(i,-2);int e2=2*e;if(e2>=dy){e+=dy;x+=sx;}if(e2<=dx){e+=dx;y+=sy;}}
+ for(;;){
+  int i=y*NAV_W+x;
+  bool last=x==ex&&y==ey;
+  if(last&&hit)evidence(i,6);
+  else if(!(scan_hits[i/8]&(1u<<(i%8))))evidence(i,-2);
+  if(last)break;
+  int e2=2*e;
+  if(e2>=dy){e+=dy;x+=sx;}
+  if(e2<=dx){e+=dx;y+=sy;}
+ }
 }
 static XY world(XY q,NavPose p){float c=cosf(p.h),s=sinf(p.h);return (XY){p.x+c*q.x-s*q.y,p.y+s*q.x+c*q.y};}
 /* Remove stale occupied cells wholly inside the body mask. A boundary
@@ -228,13 +238,24 @@ static void clear_body_mask(NavPose pose){
 void nav_scan(const NavScan *scan,bool refine_pose){
  XY body[NAV_SCAN_POINTS],trans[NAV_SCAN_POINTS];unsigned n=0;
  NavPose p=scan->pose;nav_status.correction_valid=0;
- for(unsigned a=0;a<360;a+=4){float d=scan->mm[a]*.001f;if(d<.08f||lidar_self_echo(a,scan->mm[a])||d>LIDAR_MAX_M)continue;
-  float h=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
+ uint16_t distant_angles[NAV_SCAN_POINTS];
+ unsigned distant_count=0;
+ /* Keep the foreground beam, including its measured direction, in each sector. */
+ for(unsigned first=0;first<360;first+=4){
+  unsigned angle=first,nearest=12001;
+  for(unsigned a=first;a<first+4;a++){
+   unsigned mm=scan->mm[a];
+   if(mm>=80 && mm<nearest && !lidar_self_echo(a,mm)){angle=a;nearest=mm;}
+  }
+  if(nearest>12000)continue;
+  if(nearest>LIDAR_MAX_M*1000){distant_angles[distant_count++]=angle;continue;}
+  float d=nearest*.001f;
+  float h=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*angle*PI/180;
   XY q={LIDAR_X_M+d*cosf(h),LIDAR_Y_M+d*sinf(h)};
   body[n++]=q;
  }
  if(n<18){if(refine_pose)nav_status.icp_rejected++;obstacle_n=0;return;}
- obstacle_n=n;memcpy(obstacles,body,n*sizeof(XY));scan_pose=p;
+ obstacle_n=n;
  float totalx=0,totaly=0,totalh=0,rms=1;bool accepted=false;
  if(refine_pose&&previous_n>=18&&scan->tick-previous_tick<(maze_coordinates?1500u:600u)&&hypotf(p.x-previous_pose.x,p.y-previous_pose.y)<.25f){
   for(unsigned k=0;k<n;k++)trans[k]=world(body[k],p);
@@ -267,18 +288,25 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  else{p=scan->pose;if(refine_pose)nav_status.icp_rejected++;}
  nav_status.icp_rms=rms;scan_pose=p;
  XY origin=world((XY){LIDAR_X_M,LIDAR_Y_M},p);
+ /* Adjacent beams can pass a thin wall tip in the same 7 cm cell.
+    An actual endpoint takes precedence over free evidence for this scan. */
+ memset(scan_hits,0,sizeof scan_hits);
+ for(unsigned i=0;i<n;i++){
+  obstacles[i]=world(body[i],p);
+  int j=cell(obstacles[i].x,obstacles[i].y);
+  if(j>=0)scan_hits[j/8]|=1u<<(j%8);
+ }
  /* A valid distant return also observes free space up to the mapping limit.
     Zero/masked beams and readings beyond the C1 working range add no ray. */
- for(unsigned a=0;a<360;a+=4){
-  unsigned mm=scan->mm[a];
-  if(mm<=LIDAR_MAX_M*1000.0f||mm>12000u)continue;
+ for(unsigned i=0;i<distant_count;i++){
+  unsigned a=distant_angles[i];
   float h=p.h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
   ray(origin.x,origin.y,origin.x+LIDAR_MAX_M*cosf(h),origin.y+LIDAR_MAX_M*sinf(h),false);
  }
  bool new_reference=!maze_coordinates||!previous_n||scan->tick-previous_tick>=1000||
                     hypotf(p.x-previous_pose.x,p.y-previous_pose.y)>=.15f||
                     fabsf(wrap(p.h-previous_pose.h))>=.30f;
- for(unsigned i=0;i<n;i++){XY q=world(body[i],p);ray(origin.x,origin.y,q.x,q.y,true);obstacles[i]=q;}
+ for(unsigned i=0;i<n;i++){XY q=obstacles[i];ray(origin.x,origin.y,q.x,q.y,true);}
  if(new_reference){memcpy(previous,obstacles,n*sizeof(XY));previous_n=n;previous_pose=p;previous_tick=scan->tick;}
  /* Robot has physically occupied this center, but never erase nearby walls. */
  evidence(cell(p.x,p.y),-4);

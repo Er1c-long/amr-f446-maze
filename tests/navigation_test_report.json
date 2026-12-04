@@ -1,6 +1,6 @@
 {
   "completed": true,
-  "navigation_checks": 58,
+  "navigation_checks": 60,
   "failed": [],
   "replay_columns": [
     "final_state",
@@ -31,7 +31,7 @@
       2,
       0,
       30,
-      0
+      3
     ],
     "dec03_front_cable_start": [
       6,

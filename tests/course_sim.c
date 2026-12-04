@@ -67,7 +67,7 @@ int main(int argc,char **argv){
  for(unsigned tick=100;tick<=245000;tick+=100){
   scan.tick=tick;scan.pose=p;
   float x=p.x+.025f*cosf(p.h),y=p.y+.025f*sinf(p.h);
-  for(unsigned a=0;a<360;a+=4){
+  for(unsigned a=0;a<360;a++){
    float h=p.h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*.01745329252f;
    float r=ray(x,y,cosf(h),sinf(h));
    scan.mm[a]=r<=LIDAR_MAX_M?(unsigned)(1000*r):0;
