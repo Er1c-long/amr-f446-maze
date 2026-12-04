@@ -45,7 +45,7 @@ static inline unsigned course_path_with_edges(int start, int end, float heading,
   if(!edge_open(start,next))continue;
   int state=4*next+dir;
   float angle=fabsf(remainderf(dir*quarter-heading,4*quarter));
-  elapsed[state]=travel+angle/MAX_OMEGA_RADPS;
+  elapsed[state]=travel+angle/NAV_OUTBOUND_MAX_OMEGA;
   parent[state]=-1;
  }
  for(;;){
@@ -76,7 +76,7 @@ static inline unsigned course_path_with_edges(int start, int end, float heading,
    int state=4*next+dir;
    int turns=(dir-best%4+4)%4;
    if(turns==3)turns=1;
-   float cost=elapsed[best]+travel+turns*quarter/MAX_OMEGA_RADPS;
+   float cost=elapsed[best]+travel+turns*quarter/NAV_OUTBOUND_MAX_OMEGA;
    if(cost<elapsed[state]){
     elapsed[state]=cost;
     parent[state]=(int8_t)best;

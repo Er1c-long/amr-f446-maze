@@ -7,8 +7,9 @@
 #define PI 3.14159265358979323846f
 #include "exit_20261204.inc"
 #include "wall_end_20261204.inc"
+#include "corridor_4_0.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[57];
+volatile uint32_t test_result[58];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -113,7 +114,7 @@ void run_tests(void){
  test_result[6]=nav_status.v!=0||nav_status.w!=0; /* Stale scan => zero velocity. */
  nav_step((NavPose){0,0,0},400,.1f);
  test_values[3]=nav_status.v;test_values[4]=nav_status.w;
- test_result[7]=!isfinite(nav_status.v)||!isfinite(nav_status.w)||fabsf(nav_status.w)>MAX_OMEGA_RADPS+.01f;
+ test_result[7]=!isfinite(nav_status.v)||!isfinite(nav_status.w)||fabsf(nav_status.w)>NAV_OUTBOUND_MAX_OMEGA+.01f;
  nav_stop();test_result[8]=nav_active()||nav_status.v!=0||nav_status.w!=0;
  /* Return is actual navigation to home, not a pose reset. */
  nav_return(500);nav_step((NavPose){.22f,0,0},600,.1f);
@@ -378,5 +379,16 @@ void run_tests(void){
  nav_map[37*64+16]=20;
  nav_step(tip,1400,NAV_OUTBOUND_MAX_MPS);
  test_result[56]=nav_status.v!=0||nav_status.w!=0;
+ /* 16:07 field run repeatedly asked for an ineffective 21 mm/s pivot here. */
+ NavPose corridor={.485f,1.222f,1.497f};
+ nav_reset_maze();
+ NavScan corridor_scan={.pose=corridor,.tick=100};
+ for(int a=0;a<90;a++)corridor_scan.mm[4*a]=corridor_ranges[a];
+ nav_scan(&corridor_scan,false);
+ for(int y=0;y<64;y++)for(int x=0;x<64;x++)
+  nav_map[y*64+x]=corridor_rows[y][x]=='2'?20:corridor_rows[y][x]=='1'?-10:0;
+ nav_start(corridor,3.15f,.35f,100);
+ nav_step(corridor,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[57]=nav_status.v<=0 && fabsf(nav_status.w)*WHEEL_BASE_M*.5f<=.025f;
  test_done=0x50415353;
 }

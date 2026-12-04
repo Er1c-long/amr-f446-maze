@@ -30,8 +30,8 @@ static bool maze_coordinates;
 static uint8_t course_cells[25];
 static unsigned course_count;
 static bool had_mapped_route;
-/* 120 s at 0.55 m/s, with samples at least 6 cm apart. */
-static XY outbound_trace[1102];
+/* One sample per 6 cm for a full outbound leg at its configured speed. */
+static XY outbound_trace[1242]; /* 120 s at 0.62 m/s plus endpoints */
 static unsigned trace_count;
 
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
@@ -132,6 +132,7 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
  heap_size=0;costs[start]=0;push(start);int found=-1;unsigned count=0,best_frontier=INF;
  int approach=-1;
  unsigned start_distance=goal_distance(start),best_distance=start_distance;
+ float heading_x=cosf(p.h),heading_y=sinf(p.h);
  while(heap_size&&count<NAV_CELLS){
   int i=pop();count++;
   if(search_frontier&&maze_coordinates&&!explore_only){
@@ -150,7 +151,11 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
   if(search_frontier&&costs[i]>=2&&frontier(i)){
    if(!maze_coordinates||explore_only){found=i;break;}
    unsigned remaining=goal_distance(i);
-   unsigned rank=costs[i]+2*remaining;
+   XY q=center(i);
+   float dx=q.x-p.x,dy=q.y-p.y,forward=dx*heading_x+dy*heading_y;
+   /* Small unknown pockets beside the axle can stay visible through
+      several scans. Prefer a reachable opening far enough to observe more. */
+   unsigned rank=costs[i]+2*remaining+(forward<0?12:0)+(dx*dx+dy*dy<.25f*.25f?15:0);
    if(rank<best_frontier){best_frontier=rank;found=i;}
   }
   int x=i%NAV_W,y=i/NAV_W;int next[4]={x?i-1:-1,x<NAV_W-1?i+1:-1,y?i-NAV_W:-1,y<NAV_W-1?i+NAV_W:-1};
@@ -495,7 +500,12 @@ void nav_step(NavPose p,uint32_t tick,float limit){
   }
  }
  bool ok=mapped_exit || plan_on_map(p,gx,gy,seeking_frontier,false,&wx,&wy);
- if(!ok&&!seeking_frontier){ok=plan_on_map(p,gx,gy,true,false,&wx,&wy);nav_status.state=NAV_EXPLORE;}
+ if(!ok&&!seeking_frontier){
+  /* When the nominal next cell is unreachable, explore toward the mission
+     exit instead of searching the unknown fringe around that same wall. */
+  ok=plan_on_map(p,nav_status.exit_x,nav_status.exit_y,true,false,&wx,&wy);
+  nav_status.state=NAV_EXPLORE;
+ }
  else if(ok&&!seeking_frontier){
   nav_status.state=NAV_TO_EXIT;
   /* A visible adjacent course centre is a stable steering target. A* still
@@ -510,7 +520,7 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
  /* Use the verified straight segment only while closely aligned. */
- if(was_straight && fabsf(error)<.075f && nav_status.state==NAV_TO_EXIT &&
+ if(was_straight && fabsf(error)<.075f &&
     tick-nav_status.scan_tick<=150 && limit>NAV_MANEUVER_MAX_MPS){
   float distance=hypotf(wx-p.x,wy-p.y);
   float delay=NAV_COMMAND_TIMEOUT_MS*.001f;
@@ -530,12 +540,15 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  float turn_limit=angle<=.55f ? fminf(limit,NAV_MANEUVER_MAX_MPS) : angle<=1.05f ? fminf(limit,NAV_ARC_MAX_MPS) :
                   angle<=1.60f ? fminf(limit,NAV_TIGHT_ARC_MAX_MPS) : 0.0f;
  const float speeds[]={0.0f,turn_limit,fminf(turn_limit,MAX_SPEED_MPS),
-                       fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
+                       fminf(turn_limit,.20f),fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
  float moving_quality=-1e9f,moving_v=0,moving_w=0;
  for(unsigned vi=0;vi<sizeof speeds/sizeof speeds[0];vi++){
   if(vi && speeds[vi]==speeds[vi-1])continue;
   for(int wi=-4;wi<=4;wi++){
-  float v=speeds[vi],w=wi*MAX_OMEGA_RADPS/4,clear=0;
+  float v=speeds[vi],w=wi*NAV_OUTBOUND_MAX_OMEGA/4,clear=0;
+  /* Reserve the slowest angular step for moving arcs. A pivot at twice
+     that rate clears the 25 mm/s wheel breakaway threshold with margin. */
+  if(v==0 && abs(wi)==1)continue;
   /* For a moderate heading change, allow a slow arc only when it
      reduces heading error and passes the same swept-footprint checks. */
   if(angle>.55f && v>0 &&
@@ -554,8 +567,21 @@ void nav_step(NavPose p,uint32_t tick,float limit){
   if(quality>best){best=quality;nav_status.v=v;nav_status.w=w;}
   }
  }
- if(nav_status.v==0 && nav_status.w==0 && moving_v>0){
+ if(nav_status.v==0 && moving_v>0){
   nav_status.v=moving_v;nav_status.w=moving_w;
+ }
+ /* Parallel walls constrain lateral clearance. Braking needs space ahead
+    along the straight swept path, even with a small heading error. */
+ if(angle<.18f && tick-nav_status.scan_tick<=150 && nav_status.v<turn_limit){
+  float distance=hypotf(wx-p.x,wy-p.y);
+  for(unsigned k=1;k<sizeof speeds/sizeof speeds[0];k++){
+   float speed=speeds[k];
+   if(speed<=nav_status.v)break;
+   float stop=speed*NAV_COMMAND_TIMEOUT_MS*.001f+speed*speed/(2*NAV_BRAKE_MPS2);
+   if(stop<=distance && straight_cruise_clear(p,stop)){
+    nav_status.v=speed;nav_status.w=0;break;
+   }
+  }
  }
  if(nav_status.v==0.0f){
   nav_status.drive_reason=nav_status.w!=0.0f?WAIT_HEADING:WAIT_CLEARANCE;
