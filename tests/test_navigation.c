@@ -11,7 +11,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[67];
+volatile uint32_t test_result[68];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -140,18 +140,18 @@ void run_tests(void){
  test_result[16]=!nav_plan((NavPose){0,0,0},2,2,false,&wx,&wy);
  int obstacle=(int)((.0f-NAV_MIN_Y)/NAV_RES)*NAV_W+(int)((.0f-NAV_MIN_X)/NAV_RES);nav_map[obstacle]=30;
  test_result[17]=nav_plan((NavPose){0,0,0},2,2,false,&wx,&wy);
- /* A clear straight corridor permits full cruise in both mission directions. */
+ /* A clear straight starts with a bounded acceleration step in both directions. */
  NavPose start={0,0,0},turnaround={0,0,0};
  nav_reset();room(start,start,100,true);memset(nav_map,-10,sizeof nav_map);
  nav_start(start,1,0,100);nav_step(start,100,MAX_SPEED_MPS);
- test_result[18]=fabsf(nav_status.v-.28f)>.0001f;
+ test_result[18]=nav_status.v<=0 || nav_status.v>.096f;
  for(unsigned i=1;i<=10;i++){
   turnaround.x=.1f*i;room(turnaround,turnaround,100+i*100,false);
   nav_step(turnaround,100+i*100,MAX_SPEED_MPS);
  }
  room(turnaround,turnaround,2200,false);
  nav_step(turnaround,2200,MAX_SPEED_MPS);
- test_result[19]=fabsf(nav_status.v+.28f)>.0001f||fabsf(nav_status.w)>.001f;
+ test_result[19]=nav_status.v>=0 || nav_status.v<-.096f || fabsf(nav_status.w)>.001f;
  /* Changed stationary scans may update the map but must not steer the pose. */
  NavPose shifted={.04f,-.02f,.02f};
  nav_reset();room(start,start,100,false);room(shifted,start,200,false);
@@ -318,15 +318,16 @@ void run_tests(void){
  nav_start(east,1.05f,.35f,100);
  nav_step(east,100,NAV_OUTBOUND_MAX_MPS);
  test_result[51]=nav_status.v>NAV_MANEUVER_MAX_MPS;
- room(east,east,200,false);
- nav_step(east,200,NAV_OUTBOUND_MAX_MPS);
+ for(unsigned tick=200;tick<=800;tick+=100){
+  room(east,east,tick,false);nav_step(east,tick,NAV_OUTBOUND_MAX_MPS);
+ }
  test_result[51] |= nav_status.v<=NAV_MANEUVER_MAX_MPS || nav_status.v>NAV_OUTBOUND_MAX_MPS || nav_status.w!=0;
- nav_step(east,400,NAV_OUTBOUND_MAX_MPS);
+ nav_step(east,1000,NAV_OUTBOUND_MAX_MPS);
  test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
  /* A live return inside the straight stopping corridor revokes cruise even
     before repeated hits can mark that endpoint occupied in the map. */
- scan.mm[180]=350;scan.tick=450;nav_scan(&scan,false);
- nav_step(east,450,NAV_OUTBOUND_MAX_MPS);
+ scan.mm[180]=350;scan.tick=1050;nav_scan(&scan,false);
+ nav_step(east,1050,NAV_OUTBOUND_MAX_MPS);
  test_result[51] |= nav_status.v>NAV_MANEUVER_MAX_MPS;
  /* Last stopped pose and occupancy from the Dec 4 field log. */
  NavPose stalled={1.728f,2.649f,-1.384f};
@@ -434,13 +435,15 @@ void run_tests(void){
     speed when the braking horizon ends. Stale scans must stop immediately. */
  NavPose lane={.35f,.35f,0};
  nav_reset_maze();room(lane,lane,100,false);memset(nav_map,-10,sizeof nav_map);
- nav_start(lane,2.45f,.35f,100);
+ for(unsigned a=0;a<360;a++)scan.mm[a]=3500;
+ nav_scan(&scan,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(lane,3.15f,.35f,100);
  for(unsigned tick=100;tick<=1300;tick+=100){
   nav_status.scan_tick=tick;
   nav_step(lane,tick,NAV_OUTBOUND_MAX_MPS);
  }
  test_result[62]=fabsf(nav_status.v-NAV_OUTBOUND_MAX_MPS)>.001f;
- lane.x=2.0f;
+ lane.x=2.70f;
  room(lane,lane,1400,false);
  nav_step(lane,1400,NAV_OUTBOUND_MAX_MPS);
  test_result[62]|=nav_status.v>=.62f;
@@ -490,5 +493,19 @@ void run_tests(void){
  for(int y=0;y<NAV_W;y++)nav_map[y*NAV_W+(int)((1.19f-NAV_MIN_X)/NAV_RES)]=30;
  nav_step(departure,1300,MAX_SPEED_MPS);
  test_result[66]=nav_status.v!=0;
+ /* Accelerating into a visible bend uses bounded command increments.
+    Losing the scan bypasses smoothing and revokes both commands. */
+ NavPose bend={.65f,.65f,.30f};
+ nav_reset_maze();room(bend,bend,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_start(bend,1.75f,.65f,100);
+ float pv=0,pw=0;
+ for(unsigned tick=100;tick<=600;tick+=100){
+  room(bend,bend,tick,false);nav_step(bend,tick,NAV_OUTBOUND_MAX_MPS);
+  test_result[67]|=nav_status.v<=0 || nav_status.w>=0 ||
+                   nav_status.v-pv>.096f || fabsf(nav_status.w-pw)>.481f;
+  pv=nav_status.v;pw=nav_status.w;
+ }
+ nav_step(bend,1000,NAV_OUTBOUND_MAX_MPS);
+ test_result[67]|=nav_status.v!=0 || nav_status.w!=0;
  test_done=0x50415353;
 }

@@ -19,6 +19,10 @@ static uint8_t near_wall[NAV_CELLS/8];
 static unsigned heap_size;
 static int goal_cell;static bool frontier_search;
 #define EXIT_TOL_M .12f
+/* Normal command changes per 100 ms planning cycle. */
+#define SPEED_RISE_STEP .095f
+#define SPEED_FALL_STEP .06f
+#define YAW_STEP .48f
 typedef struct {float x,y;} XY;
 static XY previous[NAV_SCAN_POINTS],obstacles[NAV_SCAN_POINTS];
 static unsigned previous_n,obstacle_n;
@@ -458,9 +462,9 @@ static bool candidate(NavPose p,float v,float w,float *clearance){
  }
  *clearance=sqrtf(minclear);return true;
 }
-/* Faster commands are straight only. Sweep the full footprint through
-    command expiry and a complete longitudinal stop at the configured brake rate. */
+/* Check a straight swept segment against inflated cells and live returns. */
 static bool straight_cruise_clear(NavPose p,float stop){
+ if(stop<=0)return false;
  float c=cosf(p.h),s=sinf(p.h);
  int steps=(int)ceilf(stop/(NAV_RES*.5f));
  float step=stop/steps;
@@ -485,10 +489,36 @@ static bool straight_cruise_clear(NavPose p,float stop){
  }
  return true;
 }
+/* Check the commanded arc until expiry, then the stopping distance on
+   both the same arc and its exit tangent. Heading is the travel heading. */
+static bool arc_stop_clear(NavPose p,float speed,float yaw){
+ const float reaction=speed*NAV_COMMAND_TIMEOUT_MS*.001f;
+ const float brake=speed*speed/(2*NAV_BRAKE_MPS2);
+ const float curvature=yaw/speed;
+ if(fabsf(yaw)<.001f)return straight_cruise_clear(p,reaction+brake);
+ for(int phase=0;phase<2;phase++){
+  float distance=phase?brake:reaction;
+  if(phase && !straight_cruise_clear(p,brake))return false;
+  int n=(int)ceilf(fmaxf(distance/(.5f*NAV_RES),fabsf(curvature*distance)/.12f));
+  float step=distance/n,dh=curvature*step;
+  for(int k=0;k<n;k++){
+   NavPose chord={p.x,p.y,p.h+.5f*dh};
+   if(!straight_cruise_clear(chord,step))return false;
+   p.x+=step*cosf(chord.h);p.y+=step*sinf(chord.h);p.h+=dh;
+  }
+ }
+ return true;
+}
+static float turn_speed(float angle){
+ /* Interpolate the straight, bend and tight-turn limits continuously. */
+ float arc=NAV_ARC_MAX_MPS,tight=NAV_TIGHT_ARC_MAX_MPS;
+ if(angle<.78f)return arc+(NAV_MANEUVER_MAX_MPS-arc)*clampf(1-angle/.78f,0,1);
+ return tight+(arc-tight)*clampf((1.57f-angle)/.79f,0,1);
+}
 /* Plan in the direction of travel. For reverse, the virtual heading is the
    tail heading. Angular velocity has the same sign in both frames. */
 static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bool returning){
- bool was_straight=previous_speed>0 && fabsf(nav_status.w)<.20f;
+ float previous_yaw=nav_status.w;
  nav_status.v=nav_status.w=0;
  nav_status.drive_reason=DRIVE_OK;
  if(tick-nav_status.scan_tick>350||obstacle_n<18){nav_status.drive_reason=WAIT_SCAN;return;}
@@ -558,27 +588,34 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  nav_status.lookahead_x=wx;nav_status.lookahead_y=wy;nav_status.lookahead_valid=1;
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
- /* Use the verified straight segment only while closely aligned. */
- if(was_straight && fabsf(error)<.075f &&
-    tick-nav_status.scan_tick<=150 && limit>NAV_MANEUVER_MAX_MPS){
-  float distance=hypotf(wx-p.x,wy-p.y);
-  float delay=NAV_COMMAND_TIMEOUT_MS*.001f;
-  float reaction=NAV_BRAKE_MPS2*delay;
-  float cruise=fminf(fminf(limit,previous_speed+.08f),
-                     sqrtf(reaction*reaction+2*NAV_BRAKE_MPS2*distance)-reaction);
-  float stop=cruise*delay+cruise*cruise/(2*NAV_BRAKE_MPS2);
-  if(cruise>NAV_MANEUVER_MAX_MPS && straight_cruise_clear(p,stop)){
-   nav_status.v=cruise;
-   return;
+ float angle=fabsf(error),distance=hypotf(wx-p.x,wy-p.y);
+ float turn_limit=angle<=1.60f?fminf(limit,turn_speed(angle)):0;
+ if(turn_limit>0 && tick-nav_status.scan_tick<=150){
+  float curvature=2*sinf(error)/clampf(distance,.16f,.48f);
+  float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
+  float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
+  float allowed=turn_limit;
+  if(angle<.30f){
+   float straight=clampf(1-angle/.30f,0,1);
+   allowed+=(limit-allowed)*straight*straight;
+  }
+  /* Ease off the previous command on bend entry. Braking distance, local
+     curvature and mission speed limits remain hard bounds on this cycle. */
+  allowed=fminf(limit,fmaxf(allowed,previous_speed-SPEED_FALL_STEP));
+  if(fabsf(curvature)>.001f){
+   allowed=fminf(allowed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
+   allowed=fminf(allowed,sqrtf(.52f/fabsf(curvature)));
+  }
+  float speed=fminf(allowed,fminf(stop_limit,previous_speed+SPEED_RISE_STEP));
+  float yaw=clampf(speed*curvature,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+  /* Avoid cutting wide if the requested turn is still ramping up. */
+  if(speed>.02f && speed*fabsf(yaw)<=.52f && fabsf(yaw-speed*curvature)<.30f &&
+     arc_stop_clear(p,speed,yaw)){
+   nav_status.v=speed;nav_status.w=yaw;return;
   }
  }
- /* Allow progressively tighter arcs when the route turns away. Limit turn
-    radius as well as speed so a near-right-angle start stays close to its cell. */
- float angle=fabsf(error);
- /* Maintain the previous cruise choice when the faster speed exceeds
-    braking clearance. Keep a low-speed arc available in tight corners. */
- float turn_limit=angle<=.55f ? fminf(limit,NAV_MANEUVER_MAX_MPS) : angle<=1.05f ? fminf(limit,NAV_ARC_MAX_MPS) :
-                  angle<=1.60f ? fminf(limit,NAV_TIGHT_ARC_MAX_MPS) : 0.0f;
+ /* Tight passages use the existing checked local velocity samples. */
+ turn_limit=fminf(turn_limit,previous_speed+SPEED_RISE_STEP);
  const float speeds[]={0.0f,turn_limit,fminf(turn_limit,MAX_SPEED_MPS),
                        fminf(turn_limit,.24f),fminf(turn_limit,.20f),fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
  float moving_quality=-1e9f,moving_v=0,moving_w=0;
@@ -596,8 +633,12 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   if(v==0 && abs(wi)==1)continue;
   /* For a moderate heading change, allow a slow arc only when it
      reduces heading error and passes the same swept-footprint checks. */
-  if(angle>.55f && v>0 &&
-     (w*error<=0 || v>fabsf(w)*(angle<=1.05f ? .24f : .12f)))continue;
+  w=clampf(w,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+  if(angle>.55f && v>0){
+   if(w*error<=0)continue;
+   float radius=.12f+.12f*clampf((1.6f-angle)/1.05f,0,1);
+   v=fminf(v,fabsf(w)*radius);
+  }
   if(!candidate(p,v,w,&clear))continue;
   float remaining=fabsf(wrap(error-w*0.45f));float quality=2*v-1.2f*remaining+.05f*fminf(clear,1.0f)-.02f*fabsf(w);
   /* A stationary, aligned candidate scores well even when a clear arc
@@ -617,7 +658,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  }
  /* Parallel walls constrain lateral clearance. Braking needs space ahead
     along the straight swept path, even with a small heading error. */
- if(angle<.18f && tick-nav_status.scan_tick<=150 && nav_status.v<turn_limit){
+ if(angle<.18f && fabsf(previous_yaw)<=YAW_STEP && tick-nav_status.scan_tick<=150 && nav_status.v<turn_limit){
   float distance=hypotf(wx-p.x,wy-p.y);
   for(unsigned k=1;k<sizeof speeds/sizeof speeds[0];k++){
    float speed=speeds[k];
