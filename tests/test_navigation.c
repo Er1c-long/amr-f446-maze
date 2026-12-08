@@ -8,10 +8,11 @@
 #include "exit_20261204.inc"
 #include "wall_end_20261204.inc"
 #include "dec08_wait_path.inc"
+#include "return_corner_dec08.inc"
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[68];
+volatile uint32_t test_result[71];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -88,10 +89,10 @@ static bool reverse_mapped_shortcut(void){
  if(nav_status.state!=NAV_AT_EXIT)return false;
  uint32_t plans=nav_status.plan_count;
  tick+=1000;nav_step(p,tick,MAX_SPEED_MPS);
- if(nav_status.state!=NAV_RETURN || nav_status.drive_reason!=WAIT_SCAN || nav_status.v || nav_status.w)return false;
+ if(nav_status.state!=NAV_AT_EXIT || nav_status.v || nav_status.w)return false;
  bool shortcut=false;
  for(unsigned i=0;i<300;i++,tick+=100){
-  room(p,p,tick,false);nav_step(p,tick,MAX_SPEED_MPS);
+  room(p,p,tick,false);nav_exit_handoff(tick,0,0);nav_step(p,tick,MAX_SPEED_MPS);
   if(nav_status.state==NAV_DONE)return shortcut && hypotf(p.x-home.x,p.y-home.y)<.051f && nav_status.plan_count>plans;
   if(nav_status.state!=NAV_RETURN || nav_status.v>0 || nav_status.v < -MAX_SPEED_MPS)return false;
   float dh=.1f*nav_status.w;
@@ -128,7 +129,10 @@ void run_tests(void){
  nav_reset();room((NavPose){0,0,0},(NavPose){0,0,0},100,true);nav_start((NavPose){0,0,0},.25f,0,100);
  room((NavPose){.25f,0,0},(NavPose){.25f,0,0},200,true);nav_step((NavPose){.25f,0,0},200,.1f);
  test_result[11]=nav_status.state!=NAV_AT_EXIT||nav_status.exit_ms!=100;
- nav_step((NavPose){.25f,0,0},1300,.1f);
+ nav_exit_handoff(300,0,0);test_result[11]|=nav_status.state!=NAV_AT_EXIT;
+ room((NavPose){.25f,0,0},(NavPose){.25f,0,0},300,false);
+ nav_exit_handoff(300,.025f,0);test_result[11]|=nav_status.state!=NAV_AT_EXIT;
+ nav_exit_handoff(300,0,0);nav_step((NavPose){.25f,0,0},300,.1f);
  test_result[12]=nav_status.state!=NAV_RETURN;
  room((NavPose){0,0,0},(NavPose){0,0,0},1350,false);nav_step((NavPose){0,0,0},1350,.1f);test_result[13]=nav_status.state!=NAV_DONE;
  /* A failed scan must not refresh data age. */
@@ -150,7 +154,7 @@ void run_tests(void){
   nav_step(turnaround,100+i*100,MAX_SPEED_MPS);
  }
  room(turnaround,turnaround,2200,false);
- nav_step(turnaround,2200,MAX_SPEED_MPS);
+ nav_exit_handoff(2200,0,0);nav_step(turnaround,2200,MAX_SPEED_MPS);
  test_result[19]=nav_status.v>=0 || nav_status.v<-.096f || fabsf(nav_status.w)>.001f;
  /* Changed stationary scans may update the map but must not steer the pose. */
  NavPose shifted={.04f,-.02f,.02f};
@@ -507,5 +511,35 @@ void run_tests(void){
  }
  nav_step(bend,1000,NAV_OUTBOUND_MAX_MPS);
  test_result[67]|=nav_status.v!=0 || nav_status.w!=0;
+ /* Approaching the right-angle bend on the measured run. The local guide
+    should already lead into the next corridor while the wheels translate. */
+ NavPose entry={2.948f,.354f,.057f},origin={.35f,.35f,PI/2};
+ nav_reset_maze();scan.pose=entry;scan.tick=100;
+ memcpy(scan.mm,corner_scan,sizeof scan.mm);nav_scan(&scan,false);
+ for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=corner_map[i/64][i%64]=='2'?20:corner_map[i/64][i%64]=='1'?-10:0;
+ nav_start(entry,3.15f,3.15f,100);
+ nav_status.v=.45f;
+ nav_step(entry,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[68]=!nav_status.lookahead_valid || nav_status.v<.12f || nav_status.w<=0 || nav_status.lookahead_y<=entry.y+.06f;
+ /* The stalled scan includes an unmasked 84 mm return. Even after the
+    watchdog expires this geometry must not produce a wheel command. */
+ NavPose stopped={2.907f,2.856f,.212f};
+ nav_reset_maze();scan.pose=stopped;scan.tick=100;memcpy(scan.mm,blocked_scan,sizeof scan.mm);
+ nav_scan(&scan,false);
+ for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=blocked_map[i/64][i%64]=='2'?20:blocked_map[i/64][i%64]=='1'?-10:0;
+ nav_start(origin,3.15f,3.15f,100);nav_return(100);
+ for(unsigned tick=200;tick<=16200;tick+=100){
+  nav_status.scan_tick=tick;nav_step(stopped,tick,NAV_OUTBOUND_MAX_MPS);
+  test_result[69]|=nav_status.v!=0 || nav_status.w!=0;
+ }
+ test_result[69]|=nav_status.state!=NAV_BLOCKED;
+ /* Last moving approach before the close return. */
+ NavPose approach={2.948f,2.874f,.271f};
+ nav_reset_maze();scan.pose=approach;scan.tick=100;memcpy(scan.mm,approach_scan,sizeof scan.mm);
+ nav_scan(&scan,false);
+ for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=approach_map[i/64][i%64]=='2'?20:approach_map[i/64][i%64]=='1'?-10:0;
+ nav_start(origin,3.15f,3.15f,100);nav_return(100);
+ nav_step(approach,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[70]=!nav_status.lookahead_valid || nav_status.v>=0 || nav_status.w>=0;
  test_done=0x50415353;
 }

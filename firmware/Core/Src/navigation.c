@@ -177,6 +177,7 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
    if(!traversable(j)||positions[j]==-2)continue;
    if(k>=4 && (!traversable(i+dx[k])||!traversable(i+dy[k]*NAV_W)))continue;
    unsigned cost=costs[i]+(diagonal_route?(k>=4?14:10):1);
+   if(nav_status.state==NAV_RETURN && diagonal_route && (near_wall[j/8]&(1u<<(j%8))))cost+=3;
    if(cost<costs[j]){costs[j]=cost;parents[j]=(uint16_t)i;push(j);}
   }
  }
@@ -381,6 +382,14 @@ bool nav_return(uint32_t tick){
  progress_x=scan_pose.x;progress_y=scan_pose.y;
  course_count=0;had_mapped_route=false;
  blocked_runs=0;return true;}
+/* Check once per navigation cycle after braking at the exit. Require a
+   panorama acquired after arrival and both wheels below encoder rest speed. */
+void nav_exit_handoff(uint32_t tick,float left,float right){
+ if(nav_status.state!=NAV_AT_EXIT || fabsf(left)>=.015f || fabsf(right)>=.015f)return;
+ uint32_t elapsed=tick-mission_start-nav_status.exit_ms;
+ uint32_t age=tick-nav_status.scan_tick;
+ if(elapsed>=100 && age<elapsed && age<=250 && obstacle_n>=18)nav_return(tick);
+}
 void nav_stop(void){nav_status.v=nav_status.w=0;if(nav_active()||nav_status.state==NAV_AT_EXIT)nav_status.state=NAV_STOPPED;}
 /* Only for an axle stranded in a rounded inflation cell. Check the entire
    short segment against the occupied squares and the latest lidar surfaces. */
@@ -509,6 +518,25 @@ static bool arc_stop_clear(NavPose p,float speed,float yaw){
  }
  return true;
 }
+/* Keep a visible waypoint inside the corridor when the travel-side wall
+   converges on the current line. Balance both sides in narrow corridors.
+   All steering and braking candidates still check the live footprint. */
+static XY corridor_guide(NavPose p,XY guide){
+ float dx=guide.x-p.x,dy=guide.y-p.y,length=hypotf(dx,dy);
+ if(length<.18f || dx*cosf(p.h)+dy*sinf(p.h)<.55f*length)return guide;
+ float ux=dx/length,uy=dy/length,left=.31f,right=.31f;
+ for(unsigned i=0;i<obstacle_n;i++){
+  dx=obstacles[i].x-p.x;dy=obstacles[i].y-p.y;
+  float along=dx*ux+dy*uy,side=dy*ux-dx*uy;
+  if(along<-.04f || along>fminf(length,.40f) || fabsf(side)<.16f)continue;
+  if(side>0)left=fminf(left,side);else right=fminf(right,-side);
+ }
+ float shift=clampf(left-right,-.10f,.10f);
+ if(fabsf(shift)<.015f)return guide;
+ float lead=fminf(length,.45f);
+ XY target={p.x+lead*ux-shift*uy,p.y+lead*uy+shift*ux};
+ return sight(p,target,false)?target:guide;
+}
 static float turn_speed(float angle){
  /* Interpolate the straight, bend and tight-turn limits continuously. */
  float arc=NAV_ARC_MAX_MPS,tight=NAV_TIGHT_ARC_MAX_MPS;
@@ -575,16 +603,28 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
    /* Consecutive course cells on the same visible axis share a braking horizon. */
    for(unsigned j=1;j<course_count;j++){
     XY next={course_axis(course_cells[j]%5),course_axis(course_cells[j]/5)};
-    if(fabsf(next.x-p.x)>.07f && fabsf(next.y-p.y)>.07f)break;
+    if(fabsf(next.x-p.x)>.07f && fabsf(next.y-p.y)>.07f){
+     float inbound=hypotf(wx-p.x,wy-p.y);
+     if(previous_speed>.30f && inbound<.45f && inbound>.03f &&
+        (wx-p.x)*cosf(p.h)+(wy-p.y)*sinf(p.h)>.90f*inbound){
+      XY lead={wx+.40f*(next.x-wx),wy+.40f*(next.y-wy)};
+      if(sight(p,lead,true)){wx=lead.x;wy=lead.y;}
+     }
+     break;
+    }
     if((next.x-wx)*(wx-p.x)+(next.y-wy)*(wy-p.y)<=0 || !sight(p,next,true))break;
     wx=next.x;wy=next.y;
    }
   }
  }
+ if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
  if(!ok && tick-last_progress<=15000 && leave_rounded_margin(p,limit)){blocked_runs=0;return;}
  if(!ok){nav_status.drive_reason=WAIT_PATH;++blocked_runs;if(tick-last_progress>15000)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
- if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
+
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
+ if(returning && maze_coordinates && distance_left>.45f){
+  XY guide=corridor_guide(p,(XY){wx,wy});wx=guide.x;wy=guide.y;
+ }
  nav_status.lookahead_x=wx;nav_status.lookahead_y=wy;nav_status.lookahead_valid=1;
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
@@ -607,11 +647,13 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
    allowed=fminf(allowed,sqrtf(.52f/fabsf(curvature)));
   }
   float speed=fminf(allowed,fminf(stop_limit,previous_speed+SPEED_RISE_STEP));
-  float yaw=clampf(speed*curvature,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
-  /* Avoid cutting wide if the requested turn is still ramping up. */
-  if(speed>.02f && speed*fabsf(yaw)<=.52f && fabsf(yaw-speed*curvature)<.30f &&
-     arc_stop_clear(p,speed,yaw)){
-   nav_status.v=speed;nav_status.w=yaw;return;
+  int attempts=(previous_speed>.30f && angle>.18f)?3:1;
+  for(int attempt=0;attempt<attempts && speed>.02f;attempt++,speed*=.64f){
+   float yaw=clampf(speed*curvature,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+   if(speed*fabsf(yaw)<=.52f && fabsf(yaw-speed*curvature)<.30f &&
+      arc_stop_clear(p,speed,yaw)){
+    nav_status.v=speed;nav_status.w=yaw;return;
+   }
   }
  }
  /* Tight passages use the existing checked local velocity samples. */
@@ -675,7 +717,6 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
 }
 void nav_step(NavPose p,uint32_t tick,float limit){
  nav_status.lookahead_valid=0;
- if(nav_status.state==NAV_AT_EXIT && tick-mission_start-nav_status.exit_ms>=1000)nav_return(tick);
  if(!nav_active()){nav_status.v=nav_status.w=0;return;}
  bool returning=nav_status.state==NAV_RETURN;
  if(returning)p.h=wrap(p.h+PI);
