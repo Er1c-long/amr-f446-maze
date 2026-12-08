@@ -493,7 +493,7 @@ static void planner_task(void *arg){
      unlock(k);
     }else command_result=2;
    }else if(c.kind==5||c.kind==6){
-    bool ready=c.kind==6?(imu_ready&&sample_age(imu_stamp)<50):sensors_good();
+    bool ready=sensors_good();
     if(armed&&!faults&&ready&&!bench_until&&stop_latch){
      NavPose np={s.x,s.y,s.h};bool ok;
      if(reset_request)ok=false;
@@ -517,8 +517,7 @@ static void planner_task(void *arg){
   bool got=osMessageQueueGet(Q_Scan,&latest_scan,0,0)==osOK;
   if(got){
    /* The pose travels with the scan, referenced to the middle of the revolution. */
-    if(nav_status.state!=NAV_RETURN && nav_status.state!=NAV_AT_EXIT &&
-       !reset_request&&latest_scan.lidar_epoch==lidar_error_epoch&&
+    if(!reset_request&&latest_scan.lidar_epoch==lidar_error_epoch&&
        latest_scan.origin_epoch==pose_origin_epoch&&sample_age(latest_scan.tick)<250){
      s=snapshot();
      uint32_t scan_epoch=stop_epoch;
@@ -624,10 +623,9 @@ static void control_task(void *arg){
   if(key_count>=3&&key!=key_sent){key_sent=key;if(key)key_event(key);}
   if(board_estop())fail(F_ESTOP);
   if(!stop_latch||auto_mode){
-   bool tracing_back=auto_mode&&m.epoch==stop_epoch&&(m.state==NAV_AT_EXIT||m.state==NAV_RETURN);
    if(sample_age(imu_stamp)>50)fail_imu(IMU_STALE,0);
-   if(!tracing_back&&(sample_age(lidar_stamp)>500||
-      (lidar_error_epoch!=lidar_good_epoch&&sample_age(lidar_error_start)>500)))fail(F_LIDAR);
+   if(sample_age(lidar_stamp)>500||
+      (lidar_error_epoch!=lidar_good_epoch&&sample_age(lidar_error_start)>500))fail(F_LIDAR);
    if(dt>.03f)fail(F_TIMING);
   }
   if(osMutexAcquire(nav_mutex,0)==osOK){
@@ -694,8 +692,7 @@ static void control_task(void *arg){
     for(unsigned i=0;i<360;i++){float a=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*i*PI/180;
      if(ranges[i]&&fabsf(wrap(a))<.45f&&ranges[i]*.001f<ROBOT_RADIUS_M+.10f&&v>0){fail(F_OBSTACLE);v=w=0;break;}}
    }
-   if((!autonomous||m.state!=NAV_RETURN) &&
-      (lidar_error_epoch!=lidar_good_epoch||(autonomous&&m.lidar_epoch!=lidar_error_epoch)))v=w=0;
+   if(lidar_error_epoch!=lidar_good_epoch||(autonomous&&m.lidar_epoch!=lidar_error_epoch))v=w=0;
    float left=v-w*WHEEL_BASE_M/2,right=v+w*WHEEL_BASE_M/2;
    s.target_l=left;s.target_r=right;
    if(left==0.0f && right==0.0f){

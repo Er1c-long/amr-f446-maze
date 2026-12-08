@@ -164,7 +164,7 @@ class Monitor:
     def healthy(self,now):
         return (self.pose and self.nav and self.pose[5]==0 and
                 now-min(self.tpose,self.tnav,self.timu)<1 and
-                (self.nav[0] in (3,4) or now-self.tlidar<1))
+                now-self.tlidar<1)
 
     def at_home(self,cell):
         return (self.pose and self.pose[4]==0 and abs(self.pose[3]-1571)<=50 and
@@ -310,7 +310,7 @@ class Monitor:
             if online and not p[5]:
                 if now-self.tnav>=1:detail="　等待导航遥测"
                 elif now-self.timu>=1:detail="　等待 IMU 计数更新"
-                elif n and n[0]==4:detail="　沿去程轨迹倒车"
+                elif n and n[0]==4:detail="　雷达规划倒车返航"
                 elif now-self.tlidar>=1 and n and n[0]!=3:detail="　等待雷达点数更新"
             self.status.set(f"{'在线' if online else '数据陈旧'}　{state}　 X {p[1]/1000:.3f} m　 Y {p[2]/1000:.3f} m　 航向 {degrees(p[3]/1000):.1f}°　 故障 {p[5]}　 IMU {p[8]}　 雷达 {p[9]} 点{detail}")
         c=self.map;c.delete("all")
