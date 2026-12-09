@@ -17,7 +17,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[88];
+volatile uint32_t test_result[89];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -723,5 +723,24 @@ void run_tests(void){
   uturn.y+=nav_status.v*.10f*sinf(uturn.h);
  }
  test_result[87]|=uturn.y>.90f || fabsf(uturn.x-1.05f)>.12f;
+ /* A north-facing launch turns onto an east or west straight. Integrate
+    a lagging yaw response and check the outgoing compass bearing. */
+ for(int side=-1;side<=1;side+=2){
+  NavPose start={1.75f,1.05f,PI/2};
+  float yaw_rate=0,extreme=0;bool settled=false;
+  nav_reset_maze();nav_start(start,start.x+side*.70f,start.y,100);
+  for(unsigned tick=100;tick<=3100;tick+=100){
+   room(start,start,tick,false);memset(nav_map,-10,sizeof nav_map);
+   nav_step(start,tick,NAV_OUTBOUND_MAX_MPS);
+   yaw_rate+=.35f*(nav_status.w-yaw_rate);
+   start.h+=.10f*yaw_rate;
+   start.x+=.10f*nav_status.v*cosf(start.h);
+   start.y+=.10f*nav_status.v*sinf(start.h);
+   float past=side>0?-start.h:start.h-PI;
+   if(!settled)extreme=fmaxf(extreme,past);
+   if(fabsf(past)<.025f && fabsf(yaw_rate)<.15f)settled=true;
+  }
+  test_result[88]|=!settled || extreme>.001f || side*(start.x-1.75f)<.15f;
+ }
  test_done=0x50415353;
 }

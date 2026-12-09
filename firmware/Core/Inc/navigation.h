@@ -33,6 +33,7 @@ bool nav_return(uint32_t tick);
 void nav_stop(void);
 /* Static scans still update the grid and obstacle data. */
 void nav_scan(const NavScan *scan,bool refine_pose);
+void nav_step_measured(NavPose p,uint32_t tick,float speed_limit,float speed);
 void nav_step(NavPose p,uint32_t tick,float speed_limit);
 bool nav_active(void);
 /* Same A* implementation used by the robot, exposed for deterministic tests. */

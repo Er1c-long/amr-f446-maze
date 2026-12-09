@@ -42,6 +42,10 @@ static uint32_t path_wait_since;
 static float probe_heading;
 static float last_body_heading, measured_yaw_rate;
 static uint32_t heading_tick;
+static bool aligning_exit;
+static XY turn_origin;
+static float exit_heading,exit_turn_sign;
+static float travel_speed;
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float wrap(float a){while(a>PI)a-=2*PI;while(a<-PI)a+=2*PI;return a;}
 static int cell(float x,float y){int a=(int)floorf((x-NAV_MIN_X)/NAV_RES),b=(int)floorf((y-NAV_MIN_Y)/NAV_RES);return a<0||b<0||a>=NAV_W||b>=NAV_W?-1:b*NAV_W+a;}
@@ -414,7 +418,7 @@ bool nav_active(void){return nav_status.state==NAV_EXPLORE||nav_status.state==NA
 static void reset_navigation(void){
  memset(&nav_status,0,sizeof nav_status);
  previous_n=obstacle_n=blocked_runs=course_count=0;path_wait_since=0;departure_turn=false;
- had_mapped_route=false;heading_tick=0;measured_yaw_rate=0;
+ had_mapped_route=false;aligning_exit=false;travel_speed=0;heading_tick=0;measured_yaw_rate=0;
 }
 void nav_reset(void){
  memset(nav_map,0,sizeof nav_map);reset_navigation();maze_coordinates=false;
@@ -437,7 +441,7 @@ bool nav_return(uint32_t tick){
  nav_status.v=nav_status.w=0;nav_status.state=NAV_RETURN;return_start=last_progress=tick;
  progress_x=scan_pose.x;progress_y=scan_pose.y;
  course_count=0;had_mapped_route=false;path_wait_since=0;departure_turn=false;
- blocked_runs=0;return true;}
+ aligning_exit=false;blocked_runs=0;return true;}
 /* Check once per navigation cycle after braking at the exit. Require a
    panorama acquired after arrival and both wheels below encoder rest speed. */
 void nav_exit_handoff(uint32_t tick,float left,float right){
@@ -641,28 +645,55 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
                          float corner_distance,uint32_t tick,bool returning){
  float dx=guide.x-p.x,dy=guide.y-p.y,distance=hypotf(dx,dy);
  float error=wrap(atan2f(dy,dx)-p.h),angle=fabsf(error);
+ /* Track the outgoing corridor axis through a square corner. A waypoint
+    beside the axle can otherwise keep asking for more yaw past that axis. */
+ const float quarter=PI/2;
+ float bearing=atan2f(dy,dx);
+ float axis=roundf(bearing/quarter)*quarter;
+ if(aligning_exit && (fabsf(wrap(bearing-exit_heading))>.52f ||
+    (fabsf(wrap(exit_heading-p.h))<.025f && fabsf(measured_yaw_rate)<.15f &&
+     hypotf(p.x-turn_origin.x,p.y-turn_origin.y)>.55f)))
+  aligning_exit=false;
+ if(!aligning_exit && maze_coordinates && angle>.42f && angle<2.15f &&
+    fabsf(wrap(bearing-axis))<.24f){
+  turn_origin=(XY){p.x,p.y};exit_heading=axis;exit_turn_sign=copysignf(1,error);aligning_exit=true;
+ }
+ if(aligning_exit){
+  float remaining=exit_turn_sign*wrap(exit_heading-p.h);
+  error=exit_turn_sign*fminf(error*exit_turn_sign,fmaxf(0,remaining));
+  angle=fabsf(error);
+ }
  float horizon=.48f+.16f*clampf((previous_speed-.40f)/.40f,0,1);
  float curvature=2*sinf(error)/clampf(distance,.16f,horizon);
  float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
  float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
  float speed=turn_speed(angle),straight=clampf(1-angle/.40f,0,1);
  speed+=fmaxf(0,limit-speed)*straight*straight;
- speed=clampf(fmaxf(speed,previous_speed-SPEED_FALL_STEP),0,limit);
+ float approach_speed=fmaxf(previous_speed,travel_speed);
+ float fall_step=SPEED_FALL_STEP+.035f*clampf(approach_speed,0,1);
+ speed=clampf(fmaxf(speed,previous_speed-fall_step),0,limit);
  if(fabsf(curvature)>.001f){
   speed=fminf(speed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
   speed=fminf(speed,sqrtf(.52f/fabsf(curvature)));
  }
  if(isfinite(corner_distance))
   speed=fminf(speed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+
-                          2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.10f)));
+                          2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.14f-.25f*approach_speed)));
  /* Limit the approach to nearby surfaces while there is still room to
     brake. Work in travel heading, so the same rule covers reverse. */
  if(maze_coordinates){
   float ux=cosf(p.h),uy=sinf(p.h),gap=.32f;
+  float wall_ahead=INFINITY;
   for(unsigned i=0;i<obstacle_n;i++){
    float x=obstacles[i].x-p.x,y=obstacles[i].y-p.y;
    float ahead=x*ux+y*uy,range_sq=x*x+y*y;
+   if(ahead>0 && fabsf(y*ux-x*uy)<ROBOT_RADIUS_M+NAV_MARGIN_M)
+    wall_ahead=fminf(wall_ahead,ahead);
    if(ahead>0 && ahead*ahead>.50f*range_sq && range_sq<gap*gap)gap=sqrtf(range_sq);
+  }
+  if(isfinite(wall_ahead)){
+   float room=fmaxf(0,wall_ahead-ROBOT_RADIUS_M-NAV_MARGIN_M-.08f-.18f*approach_speed);
+   speed=fminf(speed,sqrtf(NAV_TIGHT_ARC_MAX_MPS*NAV_TIGHT_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*room));
   }
   if(gap<.32f){
    float reserve=fmaxf(0,gap-ROBOT_RADIUS_M-NAV_MARGIN_M);
@@ -698,6 +729,10 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
     float yaw=clampf(requested*scale[i],-NAV_OUTBOUND_MAX_OMEGA,NAV_OUTBOUND_MAX_OMEGA);
     yaw=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
     if(angle>.45f && yaw*error<=0)continue;
+    if(aligning_exit && yaw*exit_turn_sign>0){
+     float residual_angle=fmaxf(0,exit_turn_sign*wrap(exit_heading-p.h)-.30f*fmaxf(0,measured_yaw_rate*exit_turn_sign));
+     yaw=copysignf(fminf(fabsf(yaw),sqrtf(6.f*residual_angle)),yaw);
+    }
     if(speed*fabsf(yaw)>.52f || !arc_stop_clear(p,speed,yaw))continue;
     float residual=fabsf(yaw-requested);
     if(residual<best){best=residual;best_yaw=yaw;}
@@ -706,6 +741,9 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
    if(isfinite(best)){nav_status.v=speed;nav_status.w=best_yaw;return;}
   }
  }
+ /* Once aligned, an arc rejected by the live clearance check can require
+    a fresh lateral correction. Do not latch the old axis while stopped. */
+ if(aligning_exit && fabsf(wrap(exit_heading-p.h))<.08f)aligning_exit=false;
  nav_status.drive_reason=WAIT_CLEARANCE;
  if(angle<.08f || !pivot_clear(p))return;
  /* Heading already consumed by chassis rotation during the next controls.
@@ -813,7 +851,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
      float inbound=hypotf(wx-p.x,wy-p.y);
      if(inbound>.03f && (next.x-wx)*(wx-p.x)+(next.y-wy)*(wy-p.y)<.3f*.70f*inbound)
       corner_distance=inbound;
-     if(previous_speed>.30f && inbound<.45f && inbound>.03f &&
+     if(previous_speed>.12f && inbound<.45f+.18f*previous_speed && inbound>.03f &&
         (wx-p.x)*cosf(p.h)+(wy-p.y)*sinf(p.h)>.90f*inbound){
       XY lead={wx+.40f*(next.x-wx),wy+.40f*(next.y-wy)};
       if(sight(p,lead,true)){wx=lead.x;wy=lead.y;}
@@ -853,7 +891,8 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  nav_status.lookahead_x=wx;nav_status.lookahead_y=wy;nav_status.lookahead_valid=1;
  follow_guide(p,(XY){wx,wy},limit,previous_speed,previous_yaw,corner_distance,tick,returning);
 }
-void nav_step(NavPose p,uint32_t tick,float limit){
+void nav_step_measured(NavPose p,uint32_t tick,float limit,float speed){
+ travel_speed=fabsf(speed);
  nav_status.lookahead_valid=0;
  if(!nav_active()){nav_status.v=nav_status.w=0;return;}
  uint32_t dt=tick-heading_tick;
@@ -864,6 +903,9 @@ void nav_step(NavPose p,uint32_t tick,float limit){
  if(returning)p.h=wrap(p.h+PI);
  plan_leg(p,tick,limit,returning?-nav_status.v:nav_status.v,returning);
  if(returning)nav_status.v=-nav_status.v;
+}
+void nav_step(NavPose p,uint32_t tick,float limit){
+ nav_step_measured(p,tick,limit,nav_status.v);
 }
 uint32_t nav_selftest(void){
  uint32_t result=0;nav_reset();NavPose p={0,0,0};float x,y;

@@ -75,7 +75,7 @@ int main(int argc,char **argv){
   nav_scan(&scan,false); /* Supply ideal ground-truth pose and calibrated ranges. */
   if(tick==1500&&!nav_start(p,gx,gy,tick))return 2;
   nav_exit_handoff(tick,actual_v-.5f*WHEEL_BASE_M*actual_w,actual_v+.5f*WHEEL_BASE_M*actual_w);
-  nav_step(p,tick,NAV_OUTBOUND_MAX_MPS);
+  nav_step_measured(p,tick,NAV_OUTBOUND_MAX_MPS,actual_v);
   if(drive_lag){
    /* Sensitivity model, not a measured drivetrain calibration. */
    bool accelerating=actual_v*nav_status.v>=0 && fabsf(nav_status.v)>fabsf(actual_v);
