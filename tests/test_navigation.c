@@ -5,6 +5,7 @@
 #include "dec09_junction.inc"
 #include "dec09_margin.inc"
 #include "dec09_boundary.inc"
+#include "dec09_return_walls.inc"
 #include "dec09_corridor_pause.inc"
 #include <math.h>
 #include <string.h>
@@ -16,7 +17,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[84];
+volatile uint32_t test_result[88];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -670,5 +671,57 @@ void run_tests(void){
  edge.y=3.33f;clear.pose=edge;clear.tick=500;nav_scan(&clear,false);
  memset(nav_map,-10,sizeof nav_map);nav_step(edge,500,NAV_OUTBOUND_MAX_MPS);
  test_result[83]|=nav_status.v!=0 || nav_status.w!=0;
+ /* Return snapshots at 20:07 and 20:09. In the first, only the home
+    centre is inflated. In the second, a foreground hit lies inside the disc. */
+ for(unsigned trial=0;trial<2;trial++){
+  NavPose home={.35f,trial?.35f:1.05f,PI/2};
+  NavPose p=trial?(NavPose){1.025f,2.328f,1.036f}:(NavPose){.410f,1.568f,1.076f};
+  nav_reset_maze();nav_start(home,3.15f,3.15f,10);nav_return(60);
+  NavScan sample={.pose=p,.tick=100};
+  memcpy(sample.mm,trial?return_mm1:return_mm0,sizeof sample.mm);
+  nav_scan(&sample,false);
+  const char (*rows)[65]=trial?return_rows1:return_rows0;
+  for(int j=0;j<NAV_CELLS;j++)
+   nav_map[j]=rows[j/64][j%64]=='2'?20:rows[j/64][j%64]=='1'?-10:0;
+  nav_step(p,100,NAV_RETURN_MAX_MPS);
+  if(trial)test_result[85]=nav_status.v!=0 || nav_status.w!=0;
+  else test_result[84]=nav_status.v>=0 || !nav_status.lookahead_valid;
+ }
+ /* Observe both faces of one 8 mm panel at x=.70, from opposite sides. */
+ nav_reset_maze();
+ for(int side=0;side<2;side++){
+  NavScan panel={.pose={side?1.05f:.35f,1.05f,side?PI:0}};
+  float distance=.346f-LIDAR_X_M;
+  for(int a=140;a<=220;a++)
+   panel.mm[a]=(uint16_t)lroundf(1000*distance/cosf((180-a)*PI/180));
+  for(unsigned frame=0;frame<6;frame++){
+   panel.tick=100*(1+6*side+frame);nav_scan(&panel,false);
+  }
+ }
+ int on_panel=0,adjacent=0;
+ for(unsigned y=19;y<=24;y++){
+  on_panel+=nav_map[y*NAV_W+17]>=8;
+  adjacent+=(nav_map[y*NAV_W+16]>=8)+(nav_map[y*NAV_W+18]>=8);
+ }
+ test_result[86]=on_panel<4 || adjacent!=0;
+ /* At rest with the destination directly behind the axle, +/- 1 degree
+    of estimated yaw must not reverse the initial pivot. Then let the
+    chassis respond with lag and require forward travel toward the goal. */
+ NavPose uturn={1.05f,1.05f,PI/2};
+ nav_reset_maze();nav_start(uturn,1.05f,.35f,100);
+ float initial_yaw=0,actual_rate=0;
+ for(unsigned tick=100;tick<=4500;tick+=100){
+  if(tick<=500)uturn.h=PI/2+(tick%200?.015f:-.015f);
+  room(uturn,uturn,tick,false);
+  memset(nav_map,-10,sizeof nav_map);
+  nav_step(uturn,tick,NAV_OUTBOUND_MAX_MPS);
+  if(tick==100)initial_yaw=nav_status.w;
+  if(tick<=500)test_result[87]|=nav_status.w*initial_yaw<=0 || nav_status.v!=0;
+  actual_rate+=.35f*(nav_status.w-actual_rate);
+  uturn.h+=actual_rate*.10f;
+  uturn.x+=nav_status.v*.10f*cosf(uturn.h);
+  uturn.y+=nav_status.v*.10f*sinf(uturn.h);
+ }
+ test_result[87]|=uturn.y>.90f || fabsf(uturn.x-1.05f)>.12f;
  test_done=0x50415353;
 }

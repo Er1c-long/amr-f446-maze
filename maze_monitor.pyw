@@ -20,6 +20,33 @@ STATES = ["空闲", "探索", "驶向出口", "已到出口", "返回起点", "�
 IMU_REASON = ("正常", "获取 I²C 互斥锁失败", "I²C 总线忙", "启动读取失败", "等待读取完成超时", "中断或等待异常", "样本超时或未就绪")
 DRIVE_REASON = ("就绪", "等待有效扫描", "等待可通行路径", "未选出可行运动", "原地调整朝向", "15 秒未获得足够位移", "单程超时")
 
+def observed_panels(grid):
+    """Segments of adjoining occupied bins along the six possible panel axes."""
+    for edge in range(6):
+        boundary = 7 + 10 * edge
+        for vertical in (True, False):
+            start = None
+            for along in range(51):
+                hit = False
+                if along < 50:
+                    for across in (boundary - 1, boundary):
+                        x, y = (across, along + 7) if vertical else (along + 7, across)
+                        row = grid.get(y)
+                        if row and row[x] == "2":
+                            hit = True
+                            break
+                if hit and start is None:
+                    start = along
+                if not hit and start is not None:
+                    # A double hit across a grid intersection can be the two
+                    # faces of the perpendicular wall. Keep it as raw evidence.
+                    crosses_axis = along - start == 2 and along % 10 == 1
+                    if along - start >= 2 and not crosses_axis:
+                        lo, hi, axis = start * .07, along * .07, edge * .70
+                        yield (axis, lo, axis, hi) if vertical else (lo, axis, hi, axis)
+                    start = None
+
+
 class Monitor:
     def __init__(self, root):
         self.root = root
@@ -328,9 +355,9 @@ class Monitor:
         for j,row in self.grid.items():
             y=round(-.49+j*.07,4)
             if not 0<=y<3.5:continue
-            for run in re.finditer(r"1+|2+",row):
+            for run in re.finditer(r"1+",row):
                 x0=max(0,-.49+run.start()*.07);x1=min(3.5,-.49+run.end()*.07)
-                if x1>x0:c.create_rectangle(*xy(x0,y),*xy(x1,y+.07),fill="#404f64" if run[0][0]=="2" else "#e4efe8",outline="")
+                if x1>x0:c.create_rectangle(*xy(x0,y),*xy(x1,y+.07),fill="#e4efe8",outline="")
         for i in range(6):
             v=i*.7
             c.create_line(*xy(v,0),*xy(v,3.5),fill="#9aa9ba")
@@ -338,6 +365,22 @@ class Monitor:
             if i<5:
                 c.create_text(xy(v+.35,0)[0],bottom+12,text=str(i))
                 c.create_text(left-13,xy(0,v+.35)[1],text=str(i))
+        # Keep isolated/off-grid hits visible. A confirmed panel is drawn once.
+        panel_cells=set()
+        for x0, y0, x1, y1 in observed_panels(self.grid):
+            vertical=x0==x1
+            boundary=7+round((x0 if vertical else y0)/.07)
+            lo,hi=(y0,y1) if vertical else (x0,x1)
+            for along in range(7+round(lo/.07),7+round(hi/.07)):
+                for across in (boundary-1,boundary):
+                    panel_cells.add((across,along) if vertical else (along,across))
+            c.create_line(*xy(x0,y0), *xy(x1,y1), fill="#263747", width=max(1,side*.005/3.5))
+        for j,row in self.grid.items():
+            if 7<=j<57:
+                for i in range(7,57):
+                    if row[i]=="2" and (i,j) not in panel_cells:
+                        px,py=xy((i-6.5)*.07,(j-6.5)*.07)
+                        c.create_rectangle(px-2,py-2,px+2,py+2,fill="#526171",outline="")
         try:
             cells=(self.target if self.target is not None and (self.active or self.waiting or self.steps)
                    else tuple(int(v.get()) for v in self.cells))
@@ -353,7 +396,7 @@ class Monitor:
         if p:
             x,y=xy(p[1]/1000,p[2]/1000);a=p[3]/1000
             c.create_line(x,y,x+15*cos(a),y-15*sin(a),arrow="last",fill="#ca4727",width=3)
-        c.create_text(w/2,h-10,text="蓝线：实走轨迹（车载估计）　深灰：占据　浅绿：空闲　白色：未知")
+        c.create_text(w/2,h-10,text="蓝线：实走轨迹（车载估计）　深线：墙板　灰点：独立占据格　浅绿：空闲　白色：未知")
         c=self.radar;c.delete("all");w,h=c.winfo_width(),c.winfo_height()
         x,y=w/2,h/2+8;r=max(1,min(w-40,h-70)/2)
         c.create_text(12,16,text="实时雷达    车头朝上    车右朝右",anchor="w",fill="white")

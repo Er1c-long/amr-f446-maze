@@ -40,6 +40,8 @@ static uint16_t outbound_cells[NAV_CELLS];
 static unsigned outbound_count;
 static uint32_t path_wait_since;
 static float probe_heading;
+static float last_body_heading, measured_yaw_rate;
+static uint32_t heading_tick;
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float wrap(float a){while(a>PI)a-=2*PI;while(a<-PI)a+=2*PI;return a;}
 static int cell(float x,float y){int a=(int)floorf((x-NAV_MIN_X)/NAV_RES),b=(int)floorf((y-NAV_MIN_Y)/NAV_RES);return a<0||b<0||a>=NAV_W||b>=NAV_W?-1:b*NAV_W+a;}
@@ -162,9 +164,10 @@ static bool plan_on_map(NavPose p,float gx,float gy,PlanMode mode,float *wx,floa
   }
   if(!search_frontier){
    if(i==goal_cell){found=i;break;}
-   if(exit_region && nav_status.state!=NAV_RETURN && i!=start && goal_distance(i)<=3){
+   if(exit_region && (nav_status.state!=NAV_RETURN || !traversable(goal_cell)) && i!=start && goal_distance(i)<=3){
     XY q=center(i);
-    if(hypotf(q.x-gx,q.y-gy)<EXIT_TOL_M){found=i;break;}
+    if(hypotf(q.x-gx,q.y-gy)<EXIT_TOL_M &&
+       (nav_status.state!=NAV_RETURN || course_id(q.x,q.y)==course_id(gx,gy))){found=i;break;}
    }
   }
   if(search_frontier&&costs[i]>=2&&frontier(i)){
@@ -301,6 +304,23 @@ static XY beam_midpoint(const NavScan *scan,unsigned angle,float distance,XY *or
  float beam=h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*angle*PI/180;
  return (XY){origin->x+distance*cosf(beam),origin->y+distance*sinf(beam)};
 }
+/* Two nearby returns supporting the same course-grid edge locate a thin panel.
+   Its two faces share one map bin. Keep isolated and off-grid hits measured. */
+static XY panel_endpoint(XY p,XY neighbour){
+ const float pitch=.70f,band=MAZE_WALL_THICKNESS_M+.005f;
+ float dx=fabsf(p.x-neighbour.x),dy=fabsf(p.y-neighbour.y);
+ bool vertical=dy>3.f*dx;
+ if(!vertical && dx<=3.f*dy)return p;
+ float span=vertical?dy:dx;
+ if(span<.006f || span>.22f)return p;
+ float v=vertical?p.x:p.y,other=vertical?neighbour.x:neighbour.y;
+ float edge=roundf(v/pitch)*pitch;
+ if(edge<0 || edge>3.5f || fabsf(v-edge)>band || fabsf(other-edge)>band)return p;
+ /* The outer wall belongs to the perimeter bin on the outside of the course. */
+ float mapped=edge+(edge==0?-.001f:.001f);
+ if(vertical)p.x=mapped;else p.y=mapped;
+ return p;
+}
 void nav_scan(const NavScan *scan,bool refine_pose){
  XY body[NAV_SCAN_POINTS],trans[NAV_SCAN_POINTS];unsigned n=0;
  NavPose p=scan->pose;nav_status.correction_valid=0;
@@ -356,9 +376,17 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  /* Adjacent beams can pass a thin wall tip in the same 7 cm cell.
     An actual endpoint takes precedence over free evidence for this scan. */
  memset(scan_hits,0,sizeof scan_hits);
+ for(unsigned i=0;i<n;i++)obstacles[i]=world(body[i],p);
+ /* Reuse the ICP scratch array for mapping endpoints only. */
  for(unsigned i=0;i<n;i++){
-  obstacles[i]=world(body[i],p);
-  int j=cell(obstacles[i].x,obstacles[i].y);
+  XY q=obstacles[i];
+  if(maze_coordinates){
+   q=panel_endpoint(q,obstacles[(i+1)%n]);
+   if(q.x==obstacles[i].x && q.y==obstacles[i].y)
+    q=panel_endpoint(q,obstacles[(i+n-1)%n]);
+  }
+  trans[i]=q;
+  int j=cell(q.x,q.y);
   if(j>=0)scan_hits[j/8]|=1u<<(j%8);
  }
  /* A valid distant return also observes free space up to the mapping limit.
@@ -372,7 +400,9 @@ void nav_scan(const NavScan *scan,bool refine_pose){
  bool new_reference=!maze_coordinates||!previous_n||scan->tick-previous_tick>=1000||
                     hypotf(p.x-previous_pose.x,p.y-previous_pose.y)>=.15f||
                     fabsf(wrap(p.h-previous_pose.h))>=.30f;
- for(unsigned i=0;i<n;i++){XY q=obstacles[i],origin=world(ray_origins[i],p);ray(origin.x,origin.y,q.x,q.y,true);}
+ for(unsigned i=0;i<n;i++){XY q=obstacles[i],origin=world(ray_origins[i],p);
+  if(cell(q.x,q.y)==cell(trans[i].x,trans[i].y))ray(origin.x,origin.y,q.x,q.y,true);
+  else{ray(origin.x,origin.y,q.x,q.y,false);evidence(cell(trans[i].x,trans[i].y),6);}}
  if(new_reference){memcpy(previous,obstacles,n*sizeof(XY));previous_n=n;previous_pose=p;previous_tick=scan->tick;}
  /* Robot has physically occupied this center, but never erase nearby walls. */
  evidence(cell(p.x,p.y),-4);
@@ -384,7 +414,7 @@ bool nav_active(void){return nav_status.state==NAV_EXPLORE||nav_status.state==NA
 static void reset_navigation(void){
  memset(&nav_status,0,sizeof nav_status);
  previous_n=obstacle_n=blocked_runs=course_count=0;path_wait_since=0;departure_turn=false;
- had_mapped_route=false;
+ had_mapped_route=false;heading_tick=0;measured_yaw_rate=0;
 }
 void nav_reset(void){
  memset(nav_map,0,sizeof nav_map);reset_navigation();maze_coordinates=false;
@@ -423,6 +453,12 @@ static float boundary_gap(float x,float y){
 }
 /* Only for an axle stranded in a rounded inflation cell. Check the entire
    short segment against the occupied squares and the latest lidar surfaces. */
+static bool measured_wall_cell(int j){
+ if(scan_hits[j/8]&(1u<<(j%8)))return true;
+ /* The live surface and its single-layer map bin can straddle a grid edge. */
+ for(unsigned k=0;k<obstacle_n;k++)if(cell(obstacles[k].x,obstacles[k].y)==j)return true;
+ return false;
+}
 static bool clear_wall_end_step(NavPose p,float heading){
  const float length=1.5f*NAV_RES, clearance=ROBOT_RADIUS_M+NAV_MARGIN_M;
  const float ux=cosf(heading),uy=sinf(heading);
@@ -454,7 +490,7 @@ static bool clear_wall_end_step(NavPose p,float heading){
    float end_dy=fmaxf(0,fabsf(ey-q.y)-.5f*NAV_RES);
    int j=y*NAV_W+x;
    float scan_heading=scan_pose.h+(nav_status.state==NAV_RETURN?PI:0);
-   if(!(scan_hits[j/8]&(1u<<(j%8))) ||
+   if(!measured_wall_cell(j) ||
       hypotf(p.x-scan_pose.x,p.y-scan_pose.y)>.025f ||
       fabsf(wrap(p.h-scan_heading))>.15f)return false;
    if(nx*nx+ny*ny>clearance*clearance || nx*ux+ny*uy<=0 ||
@@ -565,9 +601,9 @@ static XY corridor_guide(NavPose p,XY guide){
   if(along<-.04f || along>fminf(length,.40f) || fabsf(side)<.16f)continue;
   if(side>0)left=fminf(left,side);else right=fminf(right,-side);
  }
- /* Bias outbound steering only when a side is within 6 cm of the
+ /* Bias outbound steering only when a side is within 8 cm of the
     planning margin. Open stretches retain the planner's original guide. */
- if(nav_status.state!=NAV_RETURN && fminf(left,right)>=ROBOT_RADIUS_M+NAV_MARGIN_M+.06f)return guide;
+ if(fminf(left,right)>=ROBOT_RADIUS_M+NAV_MARGIN_M+.08f && nav_status.state!=NAV_RETURN)return guide;
  float shift=clampf(left-right,-.10f,.10f);
  if(fabsf(shift)<.015f)return guide;
  float lead=fminf(length,.45f);
@@ -619,10 +655,31 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
  if(isfinite(corner_distance))
   speed=fminf(speed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+
                           2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.10f)));
+ /* Limit the approach to nearby surfaces while there is still room to
+    brake. Work in travel heading, so the same rule covers reverse. */
+ if(maze_coordinates){
+  float ux=cosf(p.h),uy=sinf(p.h),gap=.32f;
+  for(unsigned i=0;i<obstacle_n;i++){
+   float x=obstacles[i].x-p.x,y=obstacles[i].y-p.y;
+   float ahead=x*ux+y*uy,range_sq=x*x+y*y;
+   if(ahead>0 && ahead*ahead>.50f*range_sq && range_sq<gap*gap)gap=sqrtf(range_sq);
+  }
+  if(gap<.32f){
+   float reserve=fmaxf(0,gap-ROBOT_RADIUS_M-NAV_MARGIN_M);
+   float corner_cap=sqrtf(NAV_TIGHT_ARC_MAX_MPS*NAV_TIGHT_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*reserve);
+   float blend=clampf((gap-.23f)/.09f,0,1);
+   speed=fminf(speed,corner_cap+blend*(limit-corner_cap));
+  }
+ }
  float rise=previous_speed>.18f && angle<.20f && distance>.45f?.14f:SPEED_RISE_STEP;
  speed=fminf(speed,fminf(stop_limit,previous_speed+rise));
- bool acquiring=departure_turn && previous_speed<.12f && !returning && maze_coordinates && angle>.24f &&
-                (fabsf(previous_yaw)>.01f || angle>1.15f);
+ bool spinning=fabsf(measured_yaw_rate)>.9f;
+ bool acquiring=departure_turn && previous_speed<.12f && !returning && maze_coordinates &&
+                (angle>.24f || spinning) && (fabsf(previous_yaw)>.01f || angle>1.15f || spinning);
+ /* Near a half-turn the two choices differ by only a few degrees.
+    Keep the initial turn direction through pose noise at the wrap. */
+ if(acquiring && angle>PI-.10f && fabsf(previous_yaw)>.10f)
+  error=copysignf(angle,previous_yaw);
  if(!acquiring)departure_turn=false;
  if(tick-nav_status.scan_tick>150){nav_status.drive_reason=WAIT_SCAN;return;}
  if(!acquiring && angle<1.95f){
@@ -651,7 +708,10 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
  }
  nav_status.drive_reason=WAIT_CLEARANCE;
  if(angle<.08f || !pivot_clear(p))return;
- float yaw=copysignf(clampf(2.2f*angle,.50f,1.45f),error);
+ /* Heading already consumed by chassis rotation during the next controls.
+    Release the pivot before the axle overshoots its guide. */
+ float remaining=angle-.22f*fmaxf(0,measured_yaw_rate*copysignf(1,error));
+ float yaw=copysignf(clampf(2.2f*fmaxf(remaining,0),0,1.45f),error);
  nav_status.w=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
  nav_status.drive_reason=WAIT_HEADING;
 }
@@ -730,7 +790,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  bool ok=mapped_exit || (returning && home_passage(p,&wx,&wy)) || preview || (!returning && plan_on_map(p,gx,gy,seeking_frontier?PLAN_FRONTIER:PLAN_WAYPOINT,&wx,&wy));
  /* If the exact home centre is inaccessible, allow docking inside the
     same cell at the same tolerance as the outbound endpoint. */
- if(returning && !mapped_exit && maze_coordinates && distance_left<EXIT_TOL_M &&
+ if(returning && (!mapped_exit || !traversable(cell(destination_x,destination_y))) && maze_coordinates && distance_left<EXIT_TOL_M &&
     course_id(p.x,p.y)==course_id(destination_x,destination_y)){
   nav_status.return_ms=tick-return_start;nav_status.state=NAV_DONE;return;
  }
@@ -796,6 +856,10 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
 void nav_step(NavPose p,uint32_t tick,float limit){
  nav_status.lookahead_valid=0;
  if(!nav_active()){nav_status.v=nav_status.w=0;return;}
+ uint32_t dt=tick-heading_tick;
+ measured_yaw_rate=heading_tick && dt>=30 && dt<=250 ?
+                   clampf(1000.f*wrap(p.h-last_body_heading)/dt,-4,4):0;
+ heading_tick=tick;last_body_heading=p.h;
  bool returning=nav_status.state==NAV_RETURN;
  if(returning)p.h=wrap(p.h+PI);
  plan_leg(p,tick,limit,returning?-nav_status.v:nav_status.v,returning);
