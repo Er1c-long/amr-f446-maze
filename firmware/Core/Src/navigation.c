@@ -34,7 +34,9 @@ static bool explore_only;
 static bool maze_coordinates;
 static uint8_t course_cells[25];
 static unsigned course_count;
-static bool had_mapped_route;
+static bool had_mapped_route,departure_turn;
+static uint32_t path_wait_since;
+static float probe_heading;
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
 static float wrap(float a){while(a>PI)a-=2*PI;while(a<-PI)a+=2*PI;return a;}
 static int cell(float x,float y){int a=(int)floorf((x-NAV_MIN_X)/NAV_RES),b=(int)floorf((y-NAV_MIN_Y)/NAV_RES);return a<0||b<0||a>=NAV_W||b>=NAV_W?-1:b*NAV_W+a;}
@@ -286,9 +288,20 @@ static void clear_body_mask(NavPose pose){
   }
  }
 }
+/* Express one beam in the midpoint axle frame using its angular phase within
+   this revolution. Translation is interpolated between the two encoder poses. */
+static XY beam_midpoint(const NavScan *scan,unsigned angle,float distance,XY *origin){
+ float phase=((angle+360-scan->first_angle)%360)/360.f-.5f;
+ float h=phase*scan->sweep.h,c=cosf(scan->pose.h),s=sinf(scan->pose.h);
+ origin->x=phase*(c*scan->sweep.x+s*scan->sweep.y)+cosf(h)*LIDAR_X_M-sinf(h)*LIDAR_Y_M;
+ origin->y=phase*(-s*scan->sweep.x+c*scan->sweep.y)+sinf(h)*LIDAR_X_M+cosf(h)*LIDAR_Y_M;
+ float beam=h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*angle*PI/180;
+ return (XY){origin->x+distance*cosf(beam),origin->y+distance*sinf(beam)};
+}
 void nav_scan(const NavScan *scan,bool refine_pose){
  XY body[NAV_SCAN_POINTS],trans[NAV_SCAN_POINTS];unsigned n=0;
  NavPose p=scan->pose;nav_status.correction_valid=0;
+ static XY ray_origins[NAV_SCAN_POINTS]; /* Owned by planner, outside its task stack. */
  uint16_t distant_angles[NAV_SCAN_POINTS];
  unsigned distant_count=0;
  /* Keep the foreground beam, including its measured direction, in each sector. */
@@ -301,9 +314,7 @@ void nav_scan(const NavScan *scan,bool refine_pose){
   if(nearest>12000)continue;
   if(nearest>LIDAR_MAX_M*1000){distant_angles[distant_count++]=angle;continue;}
   float d=nearest*.001f;
-  float h=LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*angle*PI/180;
-  XY q={LIDAR_X_M+d*cosf(h),LIDAR_Y_M+d*sinf(h)};
-  body[n++]=q;
+  body[n]=beam_midpoint(scan,angle,d,&ray_origins[n]);n++;
  }
  if(n<18){if(refine_pose)nav_status.icp_rejected++;obstacle_n=0;return;}
  obstacle_n=n;
@@ -338,7 +349,7 @@ void nav_scan(const NavScan *scan,bool refine_pose){
   nav_status.icp_ok++;nav_status.correction_valid=1;nav_status.correction_x=p.x-scan->pose.x;nav_status.correction_y=p.y-scan->pose.y;nav_status.correction_h=wrap(p.h-scan->pose.h);}
  else{p=scan->pose;if(refine_pose)nav_status.icp_rejected++;}
  nav_status.icp_rms=rms;scan_pose=p;
- XY origin=world((XY){LIDAR_X_M,LIDAR_Y_M},p);
+
  /* Adjacent beams can pass a thin wall tip in the same 7 cm cell.
     An actual endpoint takes precedence over free evidence for this scan. */
  memset(scan_hits,0,sizeof scan_hits);
@@ -351,13 +362,14 @@ void nav_scan(const NavScan *scan,bool refine_pose){
     Zero/masked beams and readings beyond the C1 working range add no ray. */
  for(unsigned i=0;i<distant_count;i++){
   unsigned a=distant_angles[i];
-  float h=p.h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*a*PI/180;
-  ray(origin.x,origin.y,origin.x+LIDAR_MAX_M*cosf(h),origin.y+LIDAR_MAX_M*sinf(h),false);
+  XY local_origin;
+  XY end=world(beam_midpoint(scan,a,LIDAR_MAX_M,&local_origin),p);
+  XY origin=world(local_origin,p);ray(origin.x,origin.y,end.x,end.y,false);
  }
  bool new_reference=!maze_coordinates||!previous_n||scan->tick-previous_tick>=1000||
                     hypotf(p.x-previous_pose.x,p.y-previous_pose.y)>=.15f||
                     fabsf(wrap(p.h-previous_pose.h))>=.30f;
- for(unsigned i=0;i<n;i++){XY q=obstacles[i];ray(origin.x,origin.y,q.x,q.y,true);}
+ for(unsigned i=0;i<n;i++){XY q=obstacles[i],origin=world(ray_origins[i],p);ray(origin.x,origin.y,q.x,q.y,true);}
  if(new_reference){memcpy(previous,obstacles,n*sizeof(XY));previous_n=n;previous_pose=p;previous_tick=scan->tick;}
  /* Robot has physically occupied this center, but never erase nearby walls. */
  evidence(cell(p.x,p.y),-4);
@@ -368,7 +380,7 @@ void nav_scan(const NavScan *scan,bool refine_pose){
 bool nav_active(void){return nav_status.state==NAV_EXPLORE||nav_status.state==NAV_TO_EXIT||nav_status.state==NAV_RETURN;}
 static void reset_navigation(void){
  memset(&nav_status,0,sizeof nav_status);
- previous_n=obstacle_n=blocked_runs=course_count=0;
+ previous_n=obstacle_n=blocked_runs=course_count=0;path_wait_since=0;departure_turn=false;
  had_mapped_route=false;
 }
 void nav_reset(void){
@@ -379,7 +391,7 @@ bool nav_start(NavPose p,float x,float y,uint32_t tick){
  if(!isfinite(x)||!isfinite(y)||cell(x,y)<0||cell(p.x,p.y)<0||nav_active())return false;
  if(maze_coordinates && nav_status.state!=NAV_IDLE)nav_reset_maze();
  nav_status.home_x=p.x;nav_status.home_y=p.y;nav_status.exit_x=x;nav_status.exit_y=y;nav_status.state=NAV_EXPLORE;
- begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
+ departure_turn=true;path_wait_since=0;begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
 }
 bool nav_explore(NavPose p,uint32_t tick){
  if(!nav_start(p,p.x,p.y,tick))return false;
@@ -640,7 +652,38 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   }
  }
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
+ if(ok)path_wait_since=0;
+ if(!ok && !path_wait_since){path_wait_since=tick;probe_heading=p.h;}
  if(!ok && tick-last_progress<=15000 && leave_rounded_margin(p,limit)){blocked_runs=0;return;}
+ /* A round footprint can observe another angle without translating. Use a
+    bounded sweep while the graph is disconnected, then keep the timeout. */
+ if(!ok && maze_coordinates && tick-last_progress<=15000 && tick-nav_status.scan_tick<=150 &&
+    tick-path_wait_since>=400 && tick-path_wait_since<4000 && cell(p.x,p.y)>=0 &&
+    nav_map[cell(p.x,p.y)]<=FREE && hypotf(p.x-scan_pose.x,p.y-scan_pose.y)<.025f){
+  float clearance=ROBOT_RADIUS_M+NAV_MARGIN_M;
+  bool clear=p.x>=clearance && p.y>=clearance && p.x<=3.5f-clearance && p.y<=3.5f-clearance;
+  for(unsigned i=0;clear && i<obstacle_n;i++)
+   clear=hypotf(obstacles[i].x-p.x,obstacles[i].y-p.y)>clearance;
+  /* A tangent rotation cannot enter a new map cell. Check remembered walls
+     against the physical disc too, including corners of occupied squares. */
+  int index=cell(p.x,p.y),radius=(int)ceilf(clearance/NAV_RES);
+  for(int dy=-radius;clear&&dy<=radius;dy++)for(int dx=-radius;clear&&dx<=radius;dx++){
+   int x=index%NAV_W+dx,y=index/NAV_W+dy;
+   if(x<0||x>=NAV_W||y<0||y>=NAV_W){clear=false;break;}
+   if(nav_map[y*NAV_W+x]<OCC)continue;
+   XY q=center(y*NAV_W+x);
+   clear=hypotf(fmaxf(0,fabsf(q.x-p.x)-.5f*NAV_RES),
+                fmaxf(0,fabsf(q.y-p.y)-.5f*NAV_RES))>ROBOT_RADIUS_M;
+  }
+  if(clear){
+   float sweep=(tick-path_wait_since<1800?.65f:-.65f);
+   float error=wrap(probe_heading+sweep-p.h);
+   if(fabsf(error)>.07f){
+    nav_status.w=copysignf(clampf(2*fabsf(error),.48f,.75f),error);
+    nav_status.drive_reason=WAIT_HEADING;return;
+   }
+  }
+ }
  if(!ok){nav_status.drive_reason=WAIT_PATH;++blocked_runs;if(tick-last_progress>15000)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
 
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
@@ -651,6 +694,16 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
  limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
  float angle=fabsf(error),distance=hypotf(wx-p.x,wy-p.y);
+ /* At departure the axle is at the cell centre. Acquire a transverse
+    corridor heading here before translation can sweep toward its side wall. */
+ if(!returning && maze_coordinates && hypotf(p.x-nav_status.home_x,p.y-nav_status.home_y)<.12f &&
+    departure_turn && angle>.24f && (fabsf(previous_yaw)>.01f || angle>1.15f) && candidate(p,0,0,&best)){
+  float yaw=copysignf(clampf(2.2f*angle,.50f,1.45f),error);
+  nav_status.w=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+  nav_status.drive_reason=WAIT_HEADING;return;
+ }
+ departure_turn=false;
+ best=-1e9f;
  float turn_limit=angle<=1.60f?fminf(limit,turn_speed(angle)):0;
  if(turn_limit>0 && tick-nav_status.scan_tick<=150){
   /* Increase the tracking horizon progressively at cruising speed, so a

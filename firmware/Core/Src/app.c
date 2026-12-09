@@ -50,7 +50,8 @@ static volatile uint8_t block_used[LIDAR_POOL];
 static uint32_t block_seq,path_epoch;
 static uint8_t rx_byte,rx_ring[RX_SIZE];
 static volatile uint32_t rx_head,rx_tail,tx_busy;
-static uint16_t ranges[360];
+static uint16_t ranges[360],radar_revolution[360];
+static uint32_t radar_tick;
 
 /* Called for valid C1 samples only. Reserve zero for missing data.
    A return inside the bias is conservatively reported as very close. */
@@ -98,18 +99,22 @@ static bool ground_motion_current(uint32_t epoch){
 }
 static float wrap(float a);
 static volatile uint32_t pose_origin_epoch;
-static void publish_scan(uint32_t now,uint32_t receiver_epoch){
+static void publish_scan(uint32_t now,uint32_t receiver_epoch,unsigned first_angle){
  static uint32_t begin_epoch;
  uint32_t irq=__get_PRIMASK();__disable_irq();Pose end=pose;uint32_t epoch=pose_origin_epoch;__set_PRIMASK(irq);
  if(scan_started&&begin_epoch==epoch&&!scan_gap&&scan_count>=100&&now-scan_begin>=30&&now-scan_begin<=500){
   NavPose *p=&assembling.pose;
+  assembling.sweep=(NavPose){end.x-p->x,end.y-p->y,wrap(end.h-p->h)};
   p->x=.5f*(p->x+end.x);p->y=.5f*(p->y+end.y);p->h=wrap(p->h+.5f*wrap(end.h-p->h));
   assembling.tick=now;assembling.sequence=++scan_seq;assembling.origin_epoch=epoch;
   assembling.lidar_epoch=receiver_epoch;
+  irq=__get_PRIMASK();__disable_irq();
+  memcpy(radar_revolution,assembling.mm,sizeof radar_revolution);radar_tick=now;
+  __set_PRIMASK(irq);
   if(osMessageQueuePut(Q_Scan,&assembling,0,0)!=osOK)scan_drops++;
  }
  memset(assembling.mm,0,sizeof assembling.mm);scan_started=true;scan_gap=false;scan_count=0;scan_begin=now;
- begin_epoch=epoch;assembling.pose=(NavPose){end.x,end.y,end.h};
+ begin_epoch=epoch;assembling.first_angle=first_angle;assembling.pose=(NavPose){end.x,end.y,end.h};
 }
 static uint32_t us(void){return DWT->CYCCNT;}
 static uint32_t lock(void){uint32_t p=__get_PRIMASK();__disable_irq();return p;}
@@ -336,8 +341,8 @@ static void lidar_task(void *arg){
    }
    frame[used++]=byte;if(used<5)continue;
    if(((frame[0]^(frame[0]>>1))&1) && (frame[1]&1)){
-    if(frame[0]&1u)publish_scan(osKernelGetTickCount(),receiver_epoch);
     uint16_t aq=(frame[1]>>1)|((uint16_t)frame[2]<<7),dq=frame[3]|((uint16_t)frame[4]<<8);
+    if((frame[0]&1u) && aq<23040)publish_scan(osKernelGetTickCount(),receiver_epoch,((aq+32)/64)%360);
     if(aq<23040 && dq>=200 && (frame[0]>>2)>0){
      unsigned a=(aq+32)/64;if(a==360)a=0;
      uint16_t distance_mm = calibrated_range_mm(dq);
@@ -774,13 +779,19 @@ static void oled_task(void *arg){
  }
 }
 static void telemetry_task(void *arg){
- (void)arg;uint32_t deadline=osKernelGetTickCount();unsigned sector=0,maprow=0;uint32_t maprev=0;uint8_t drive_reason=DRIVE_OK;
+ (void)arg;uint32_t deadline=osKernelGetTickCount();static uint16_t panorama[360];unsigned sector=0,maprow=0;uint32_t maprev=0;uint8_t drive_reason=DRIVE_OK;
  for(;;){observed(6);for(unsigned k=0;k<7;k++)if(threads[k])app_diag.stack_free_bytes[k]=osThreadGetStackSpace(threads[k]);if(!tx_busy){Pose s=snapshot();
+   /* Send all ten Bluetooth sectors from one complete physical revolution. */
+   if(sector==0){
+    uint32_t key=lock();uint32_t stamp=radar_tick;
+    memcpy(panorama,radar_revolution,sizeof panorama);unlock(key);
+    if(!stamp || sample_age(stamp)>=350)memset(panorama,0,sizeof panorama);
+   }
    int n=snprintf((char*)tx_buffer,sizeof tx_buffer,"P,%lu,%ld,%ld,%ld,%lu,%lu,%ld,%ld,%lu,%lu,%lu,%lu,%lu,%lu\nL,%u",
     (unsigned long)osKernelGetTickCount(),(long)(s.x*1000),(long)(s.y*1000),(long)(s.h*1000),(unsigned long)s.state,(unsigned long)s.fault,
     (long)(target_x*1000),(long)(target_y*1000),(unsigned long)app_diag.imu_samples,(unsigned long)app_diag.lidar_points,
     (unsigned long)app_diag.lidar_drop,(unsigned long)app_diag.control_late,(unsigned long)app_diag.control_us_max,(unsigned long)app_diag.imu_missed,sector*36);
-   for(unsigned i=0;i<36&&n>0&&(unsigned)n<sizeof tx_buffer-12;i++)n+=snprintf((char*)tx_buffer+n,sizeof tx_buffer-n,",%u",ranges[sector*36+i]);
+   for(unsigned i=0;i<36&&n>0&&(unsigned)n<sizeof tx_buffer-12;i++)n+=snprintf((char*)tx_buffer+n,sizeof tx_buffer-n,",%u",panorama[sector*36+i]);
    if(n>0&&(unsigned)n<sizeof tx_buffer-250){
     tx_buffer[n++]='\n';
     if(osMutexAcquire(nav_mutex,0)==osOK){

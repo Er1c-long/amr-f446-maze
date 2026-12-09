@@ -9,7 +9,7 @@
 #define NAV_MIN_Y (-.49f)
 #define NAV_SCAN_POINTS 90
 typedef struct { float x,y,h; } NavPose;
-typedef struct { uint16_t mm[360]; uint32_t tick,sequence,origin_epoch,lidar_epoch; NavPose pose; } NavScan;
+typedef struct { uint16_t mm[360]; uint32_t tick,sequence,origin_epoch,lidar_epoch; NavPose pose, sweep; uint16_t first_angle; } NavScan;
 enum { NAV_IDLE, NAV_EXPLORE, NAV_TO_EXIT, NAV_AT_EXIT, NAV_RETURN, NAV_DONE, NAV_BLOCKED, NAV_STOPPED };
 enum { DRIVE_OK, WAIT_SCAN, WAIT_PATH, WAIT_CLEARANCE, WAIT_HEADING, NO_PROGRESS, LEG_TIMEOUT };
 typedef struct {

@@ -4,6 +4,7 @@
 #include "course_route.h"
 #include "dec09_junction.inc"
 #include "dec09_margin.inc"
+#include "dec09_corridor_pause.inc"
 #include <math.h>
 #include <string.h>
 #define PI 3.14159265358979323846f
@@ -14,7 +15,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[74];
+volatile uint32_t test_result[77];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -304,7 +305,7 @@ void run_tests(void){
  test_result[49]=nav_status.v<=0 || nav_status.v>NAV_ARC_MAX_MPS || nav_status.w<=0;
  arc.h=-PI/2;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
- test_result[49] |= nav_status.v<=0 || nav_status.v>NAV_TIGHT_ARC_MAX_MPS || nav_status.w<=0;
+ test_result[49] |= nav_status.v!=0 || nav_status.w<=0; /* acquire initial transverse heading */
  arc.h=PI;nav_reset_maze();room(arc,arc,100,false);memset(nav_map,-10,sizeof nav_map);
  nav_start(arc,1.05f,.35f,100);nav_step(arc,100,MAX_SPEED_MPS);
  test_result[49] |= nav_status.v!=0;
@@ -565,5 +566,45 @@ void run_tests(void){
  test_result[73]=nav_map[wall]!=20;
  nav_stop();nav_start(origin,2.45f,1.75f,300);
  test_result[73]|=nav_map[wall]!=0 || nav_status.scans!=0;
+ /* Cold start toward the east with realistic angular lag. Count heading
+    overshoot and require the controller to leave the turn and translate. */
+ nav_reset_maze();NavPose launch=origin;float rate=0,min_heading=PI;
+ nav_start(launch,2.45f,1.75f,100);
+ for(unsigned tick=100;tick<3100;tick+=100){
+  room(launch,launch,tick,false);
+  nav_step(launch,tick,NAV_OUTBOUND_MAX_MPS);
+  rate+=.35f*(nav_status.w-rate);launch.h+=rate*.1f;
+  launch.x+=nav_status.v*.1f*cosf(launch.h);launch.y+=nav_status.v*.1f*sinf(launch.h);
+  min_heading=fminf(min_heading,launch.h);
+ }
+ test_result[74]=launch.x<.55f || min_heading<-.25f;
+ NavPose pause={1.626f,.374f,-.930f};
+ nav_reset_maze();nav_start(origin,2.45f,1.75f,100);
+ memset(&scan,0,sizeof scan);scan.pose=pause;memcpy(scan.mm,pause_mm,sizeof scan.mm);
+ unsigned active=0;
+ for(unsigned tick=100;tick<2500;tick+=100){
+  scan.tick=tick;nav_scan(&scan,false);
+  for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=pause_rows[i/64][i%64]=='2'?20:pause_rows[i/64][i%64]=='1'?-10:0;
+  nav_step(pause,tick,NAV_OUTBOUND_MAX_MPS);
+  if(nav_status.w!=0 || nav_status.v!=0)active++;
+ }
+ test_result[75]=active<10;
+ /* A rotating, translating scan of a straight wall should occupy the same
+    grid column across the sweep. Its raw angles wrap through bin zero. */
+ nav_reset_maze();memset(&scan,0,sizeof scan);scan.tick=100;scan.first_angle=240;
+ scan.pose=(NavPose){.7f,.9f,0};scan.sweep=(NavPose){.06f,.02f,.30f};
+ for(unsigned i=0;i<360;i++){
+  float phase=((i+360-scan.first_angle)%360)/360.f-.5f,h=phase*scan.sweep.h;
+  float bx=scan.pose.x+phase*scan.sweep.x+LIDAR_X_M*cosf(h);
+  float dx=cosf(h+LIDAR_YAW_RAD+LIDAR_ANGLE_SIGN*i*PI/180);
+  if(dx>.55f)scan.mm[i]=(unsigned short)(1000*(1.785f-bx)/dx+.5f);
+ }
+ nav_scan(&scan,false);
+ unsigned hits=0;
+ for(unsigned i=0;i<NAV_CELLS;i++)if(nav_map[i]>0){
+  hits++;float x=NAV_MIN_X+(i%64+.5f)*NAV_RES;
+  if(fabsf(x-1.785f)>.01f)test_result[76]=1;
+ }
+ test_result[76]|=hits<10;
  test_done=0x50415353;
 }

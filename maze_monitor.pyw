@@ -83,6 +83,7 @@ class Monitor:
         self.trail=deque(maxlen=12000)
         self.grid={}
         self.ranges={}
+        self.panorama=[]
         self.next_send=0
         self.range_cm=None
         self.range_samples=[]
@@ -260,7 +261,12 @@ class Monitor:
             first=int(fields[1])
             if first in range(0,360,36):
                 bins=list(map(int,fields[2:]))
-                for i,v in enumerate(bins,first):self.ranges[i]=(v,now)
+                if first==0:self.panorama=[]
+                if len(self.panorama)==first:
+                    self.panorama.extend(bins)
+                    if len(self.panorama)==360:
+                        self.ranges={i:(v,now) for i,v in enumerate(self.panorama)}
+                else:self.panorama=[]
                 if first==180:self.sample_range(bins,now)
 
     def poll(self):
