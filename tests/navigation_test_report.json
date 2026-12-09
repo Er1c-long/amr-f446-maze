@@ -1,6 +1,6 @@
 {
   "completed": true,
-  "navigation_checks": 77,
+  "navigation_checks": 80,
   "failed": [],
   "replay_columns": [
     "final_state",
@@ -61,7 +61,7 @@
   },
   "left_start_replay": {
     "moving_first_3s": 0,
-    "moving": 80,
+    "moving": 60,
     "total": 170
   },
   "hardware_validated": false

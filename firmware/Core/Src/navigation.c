@@ -35,6 +35,9 @@ static bool maze_coordinates;
 static uint8_t course_cells[25];
 static unsigned course_count;
 static bool had_mapped_route,departure_turn;
+/* Ordered cells actually visited this mission, with loops erased on revisit. */
+static uint16_t outbound_cells[NAV_CELLS];
+static unsigned outbound_count;
 static uint32_t path_wait_since;
 static float probe_heading;
 static float clampf(float x,float a,float b){return x<a?a:x>b?b:x;}
@@ -139,7 +142,7 @@ static bool plan_on_map(NavPose p,float gx,float gy,PlanMode mode,float *wx,floa
  nav_status.plan_count++;nav_status.path_cells=0;
  if(start<0||goal_cell<0||isblocked(start)||nav_map[start]>FREE)return false;
  if(!search_frontier && !exit_region && (isblocked(goal_cell)||nav_map[goal_cell]>FREE))return false;
- if(exit_region && sight(p,(XY){gx,gy},true)){
+ if(exit_region && sight(p,(XY){gx,gy},nav_status.state!=NAV_RETURN)){
   *wx=gx;*wy=gy;nav_status.goal_x=gx;nav_status.goal_y=gy;
   nav_status.expanded=0;nav_status.path_cells=goal_distance(start);
   return true;
@@ -391,7 +394,7 @@ bool nav_start(NavPose p,float x,float y,uint32_t tick){
  if(!isfinite(x)||!isfinite(y)||cell(x,y)<0||cell(p.x,p.y)<0||nav_active())return false;
  if(maze_coordinates && nav_status.state!=NAV_IDLE)nav_reset_maze();
  nav_status.home_x=p.x;nav_status.home_y=p.y;nav_status.exit_x=x;nav_status.exit_y=y;nav_status.state=NAV_EXPLORE;
- departure_turn=true;path_wait_since=0;begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
+ outbound_count=0;departure_turn=true;path_wait_since=0;begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
 }
 bool nav_explore(NavPose p,uint32_t tick){
  if(!nav_start(p,p.x,p.y,tick))return false;
@@ -401,9 +404,9 @@ bool nav_return(uint32_t tick){
  if(nav_status.state==NAV_IDLE||nav_status.state==NAV_DONE)return false;
  if(nav_status.state==NAV_RETURN)return true;
  if(explore_only&&nav_status.state==NAV_EXPLORE)nav_status.exit_ms=tick-mission_start;
- nav_status.state=NAV_RETURN;return_start=last_progress=tick;
+ nav_status.v=nav_status.w=0;nav_status.state=NAV_RETURN;return_start=last_progress=tick;
  progress_x=scan_pose.x;progress_y=scan_pose.y;
- course_count=0;had_mapped_route=false;
+ course_count=0;had_mapped_route=false;path_wait_since=0;departure_turn=false;
  blocked_runs=0;return true;}
 /* Check once per navigation cycle after braking at the exit. Require a
    panorama acquired after arrival and both wheels below encoder rest speed. */
@@ -486,17 +489,6 @@ static bool leave_rounded_margin(NavPose p,float limit){
  nav_status.drive_reason=WAIT_HEADING;
  return true;
 }
-static bool candidate(NavPose p,float v,float w,float *clearance){
- float x=p.x,y=p.y,h=p.h,minclear=4;
- /* Circular swept footprint, plus speed-dependent braking distance. */
- float radius=ROBOT_RADIUS_M+NAV_MARGIN_M+v*v/(2*NAV_BRAKE_MPS2);
- for(unsigned step=0;step<12;step++){
-  x+=v*cosf(h+w*.05f)*.1f;y+=v*sinf(h+w*.05f)*.1f;h+=w*.1f;
-  int i=cell(x,y);if(isblocked(i)||nav_map[i]>FREE)return false;
-  for(unsigned k=0;k<obstacle_n;k++){XY q=obstacles[k];float dx=q.x-x,dy=q.y-y,d=dx*dx+dy*dy;if(d<radius*radius)return false;if(d<minclear)minclear=d;}
- }
- *clearance=sqrtf(minclear);return true;
-}
 /* Check a straight swept segment against inflated cells and live returns. */
 static bool straight_cruise_clear(NavPose p,float stop){
  if(stop<=0)return false;
@@ -569,12 +561,109 @@ static float turn_speed(float angle){
  if(angle<.78f)return arc+(NAV_MANEUVER_MAX_MPS-arc)*clampf(1-angle/.78f,0,1);
  return tight+(arc-tight)*clampf((1.57f-angle)/.79f,0,1);
 }
+static bool pivot_clear(NavPose p){
+ if(cell(p.x,p.y)<0 || nav_map[cell(p.x,p.y)]>FREE)return false;
+  float clearance=ROBOT_RADIUS_M+NAV_MARGIN_M;
+  bool clear=!maze_coordinates || (p.x>=clearance && p.y>=clearance && p.x<=3.5f-clearance && p.y<=3.5f-clearance);
+  for(unsigned i=0;clear && i<obstacle_n;i++)
+   clear=hypotf(obstacles[i].x-p.x,obstacles[i].y-p.y)>clearance;
+  /* A tangent rotation cannot enter a new map cell. Check remembered walls
+     against the physical disc too, including corners of occupied squares. */
+  int index=cell(p.x,p.y),radius=(int)ceilf(clearance/NAV_RES);
+  for(int dy=-radius;clear&&dy<=radius;dy++)for(int dx=-radius;clear&&dx<=radius;dx++){
+   int x=index%NAV_W+dx,y=index/NAV_W+dy;
+   if(x<0||x>=NAV_W||y<0||y>=NAV_W){clear=false;break;}
+   if(nav_map[y*NAV_W+x]<OCC)continue;
+   XY q=center(y*NAV_W+x);
+   clear=hypotf(fmaxf(0,fabsf(q.x-p.x)-.5f*NAV_RES),
+                fmaxf(0,fabsf(q.y-p.y)-.5f*NAV_RES))>ROBOT_RADIUS_M;
+  }
+ return clear;
+}
+/* Use a single curvature target from the guide. Slow down along that arc
+   until its complete reaction and braking path fits the measured corridor. */
+static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,float previous_yaw,
+                         float corner_distance,uint32_t tick,bool returning){
+ float dx=guide.x-p.x,dy=guide.y-p.y,distance=hypotf(dx,dy);
+ float error=wrap(atan2f(dy,dx)-p.h),angle=fabsf(error);
+ float horizon=.48f+.16f*clampf((previous_speed-.40f)/.40f,0,1);
+ float curvature=2*sinf(error)/clampf(distance,.16f,horizon);
+ float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
+ float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
+ float speed=turn_speed(angle),straight=clampf(1-angle/.40f,0,1);
+ speed+=fmaxf(0,limit-speed)*straight*straight;
+ speed=clampf(fmaxf(speed,previous_speed-SPEED_FALL_STEP),0,limit);
+ if(fabsf(curvature)>.001f){
+  speed=fminf(speed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
+  speed=fminf(speed,sqrtf(.52f/fabsf(curvature)));
+ }
+ if(isfinite(corner_distance))
+  speed=fminf(speed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+
+                          2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.10f)));
+ float rise=previous_speed>.18f && angle<.20f && distance>.45f?.14f:SPEED_RISE_STEP;
+ speed=fminf(speed,fminf(stop_limit,previous_speed+rise));
+ bool acquiring=departure_turn && previous_speed<.12f && !returning && maze_coordinates && angle>.24f &&
+                (fabsf(previous_yaw)>.01f || angle>1.15f);
+ if(!acquiring)departure_turn=false;
+ if(tick-nav_status.scan_tick>150){nav_status.drive_reason=WAIT_SCAN;return;}
+ if(!acquiring && angle<1.95f){
+  for(;speed>.035f;speed*=.72f){
+   float requested=speed*curvature;
+   if(angle>.55f){
+    /* Keep turning authority at low forward speed in a right-angle bend. */
+    speed/=1+.35f*clampf(angle-.55f,0,1);
+    requested=copysignf(fmaxf(fabsf(requested),clampf(1.7f*angle,0,NAV_OUTBOUND_MAX_OMEGA)),error);
+   }
+   /* Score only arcs that can stop. A wall alongside the axle can make a
+      straighter or tighter arc preferable to dropping to crawl speed. */
+   float best=INFINITY,best_yaw=0;
+   for(int i=0;i<5;i++){
+    const float scale[]={1,.5f,1.5f,0,2};
+    float yaw=clampf(requested*scale[i],-NAV_OUTBOUND_MAX_OMEGA,NAV_OUTBOUND_MAX_OMEGA);
+    yaw=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+    if(angle>.45f && yaw*error<=0)continue;
+    if(speed*fabsf(yaw)>.52f || !arc_stop_clear(p,speed,yaw))continue;
+    float residual=fabsf(yaw-requested);
+    if(residual<best){best=residual;best_yaw=yaw;}
+    if(residual<.001f)break;
+   }
+   if(isfinite(best)){nav_status.v=speed;nav_status.w=best_yaw;return;}
+  }
+ }
+ nav_status.drive_reason=WAIT_CLEARANCE;
+ if(angle<.08f || !pivot_clear(p))return;
+ float yaw=copysignf(clampf(2.2f*angle,.50f,1.45f),error);
+ nav_status.w=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
+ nav_status.drive_reason=WAIT_HEADING;
+}
+static void remember_passage(NavPose p){
+ int index=cell(p.x,p.y);
+ if(index<0 || (outbound_count && outbound_cells[outbound_count-1]==index))return;
+ for(unsigned i=0;i<outbound_count;i++){
+  if(outbound_cells[i]==index){outbound_count=i+1;return;}
+ }
+ if(outbound_count<NAV_CELLS)outbound_cells[outbound_count++]=(uint16_t)index;
+}
+/* When the complete home path is temporarily disconnected, use the earliest
+   visible cell on the outbound passage. Each segment needs current free space. */
+static bool home_passage(NavPose p,float *wx,float *wy){
+ int here=cell(p.x,p.y);
+ for(unsigned i=0;i<outbound_count;i++)if(outbound_cells[i]==here){outbound_count=i+1;break;}
+ for(unsigned i=0;i<outbound_count;i++){
+  XY q=center(outbound_cells[i]);
+  float d=hypotf(q.x-p.x,q.y-p.y);
+  if(d<.12f || d>.85f || !sight(p,q,false))continue;
+  *wx=q.x;*wy=q.y;return true;
+ }
+ return false;
+}
 /* Plan in the direction of travel. For reverse, the virtual heading is the
    tail heading. Angular velocity has the same sign in both frames. */
 static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bool returning){
  float previous_yaw=nav_status.w;
  nav_status.v=nav_status.w=0;
  nav_status.drive_reason=DRIVE_OK;
+ if(!returning && maze_coordinates)remember_passage(p);
  if(tick-nav_status.scan_tick>350||obstacle_n<18){nav_status.drive_reason=WAIT_SCAN;return;}
  const float destination_x=returning?nav_status.home_x:nav_status.exit_x;
  const float destination_y=returning?nav_status.home_y:nav_status.exit_y;
@@ -619,8 +708,14 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
               distance_left<=1.50f && (!course_count ||
               hypotf(gx-destination_x,gy-destination_y)>distance_left-.15f) &&
               plan_on_map(p,destination_x,destination_y,PLAN_OPENING,&wx,&wy);
- bool ok=mapped_exit || preview || plan_on_map(p,gx,gy,seeking_frontier?PLAN_FRONTIER:PLAN_WAYPOINT,&wx,&wy);
- if(!ok&&!seeking_frontier){
+ bool ok=mapped_exit || (returning && home_passage(p,&wx,&wy)) || preview || (!returning && plan_on_map(p,gx,gy,seeking_frontier?PLAN_FRONTIER:PLAN_WAYPOINT,&wx,&wy));
+ /* If the exact home centre is inaccessible, allow docking inside the
+    same cell at the same tolerance as the outbound endpoint. */
+ if(returning && !mapped_exit && maze_coordinates && distance_left<EXIT_TOL_M &&
+    course_id(p.x,p.y)==course_id(destination_x,destination_y)){
+  nav_status.return_ms=tick-return_start;nav_status.state=NAV_DONE;return;
+ }
+ if(!ok&&!seeking_frontier&&!returning){
   /* When the nominal next cell is unreachable, explore toward the mission
      exit instead of searching the unknown fringe around that same wall. */
   ok=plan_on_map(p,destination_x,destination_y,PLAN_FRONTIER,&wx,&wy);
@@ -660,22 +755,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  if(!ok && maze_coordinates && tick-last_progress<=15000 && tick-nav_status.scan_tick<=150 &&
     tick-path_wait_since>=400 && tick-path_wait_since<4000 && cell(p.x,p.y)>=0 &&
     nav_map[cell(p.x,p.y)]<=FREE && hypotf(p.x-scan_pose.x,p.y-scan_pose.y)<.025f){
-  float clearance=ROBOT_RADIUS_M+NAV_MARGIN_M;
-  bool clear=p.x>=clearance && p.y>=clearance && p.x<=3.5f-clearance && p.y<=3.5f-clearance;
-  for(unsigned i=0;clear && i<obstacle_n;i++)
-   clear=hypotf(obstacles[i].x-p.x,obstacles[i].y-p.y)>clearance;
-  /* A tangent rotation cannot enter a new map cell. Check remembered walls
-     against the physical disc too, including corners of occupied squares. */
-  int index=cell(p.x,p.y),radius=(int)ceilf(clearance/NAV_RES);
-  for(int dy=-radius;clear&&dy<=radius;dy++)for(int dx=-radius;clear&&dx<=radius;dx++){
-   int x=index%NAV_W+dx,y=index/NAV_W+dy;
-   if(x<0||x>=NAV_W||y<0||y>=NAV_W){clear=false;break;}
-   if(nav_map[y*NAV_W+x]<OCC)continue;
-   XY q=center(y*NAV_W+x);
-   clear=hypotf(fmaxf(0,fabsf(q.x-p.x)-.5f*NAV_RES),
-                fmaxf(0,fabsf(q.y-p.y)-.5f*NAV_RES))>ROBOT_RADIUS_M;
-  }
-  if(clear){
+  if(pivot_clear(p)){
    float sweep=(tick-path_wait_since<1800?.65f:-.65f);
    float error=wrap(probe_heading+sweep-p.h);
    if(fabsf(error)>.07f){
@@ -691,114 +771,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   XY guide=corridor_guide(p,(XY){wx,wy});wx=guide.x;wy=guide.y;
  }
  nav_status.lookahead_x=wx;nav_status.lookahead_y=wy;nav_status.lookahead_valid=1;
- float error=wrap(atan2f(wy-p.y,wx-p.x)-p.h),best=-1e9f;
- limit=clampf(limit,0,NAV_OUTBOUND_MAX_MPS);
- float angle=fabsf(error),distance=hypotf(wx-p.x,wy-p.y);
- /* At departure the axle is at the cell centre. Acquire a transverse
-    corridor heading here before translation can sweep toward its side wall. */
- if(!returning && maze_coordinates && hypotf(p.x-nav_status.home_x,p.y-nav_status.home_y)<.12f &&
-    departure_turn && angle>.24f && (fabsf(previous_yaw)>.01f || angle>1.15f) && candidate(p,0,0,&best)){
-  float yaw=copysignf(clampf(2.2f*angle,.50f,1.45f),error);
-  nav_status.w=clampf(yaw,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
-  nav_status.drive_reason=WAIT_HEADING;return;
- }
- departure_turn=false;
- best=-1e9f;
- float turn_limit=angle<=1.60f?fminf(limit,turn_speed(angle)):0;
- if(turn_limit>0 && tick-nav_status.scan_tick<=150){
-  /* Increase the tracking horizon progressively at cruising speed, so a
-     small heading error on a distant guide does not provoke a sharp turn. */
-  float horizon=.48f+.16f*clampf((previous_speed-.40f)/.40f,0,1);
-  float curvature=2*sinf(error)/clampf(distance,.16f,horizon);
-  float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
-  float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
-  float allowed=turn_limit;
-  if(angle<.40f){
-   float straight=clampf(1-angle/.40f,0,1);
-   allowed+=(limit-allowed)*straight*straight;
-  }
-  /* Ease off the previous command on bend entry. Braking distance, local
-     curvature and mission speed limits remain hard bounds on this cycle. */
-  allowed=fminf(limit,fmaxf(allowed,previous_speed-SPEED_FALL_STEP));
-  if(fabsf(curvature)>.001f){
-   allowed=fminf(allowed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
-   allowed=fminf(allowed,sqrtf(.52f/fabsf(curvature)));
-  }
-  /* Approach the observed change of direction at rolling turn speed. */
-  if(isfinite(corner_distance)){
-   float room=fmaxf(0,corner_distance-.10f);
-   allowed=fminf(allowed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*room));
-  }
-  float rise=SPEED_RISE_STEP;
-  if(previous_speed>.18f && angle<.20f && distance>.45f)rise=.14f;
-  float speed=fminf(allowed,fminf(stop_limit,previous_speed+rise));
-  int attempts=(previous_speed>.30f && angle>.18f)?3:1;
-  for(int attempt=0;attempt<attempts && speed>.02f;attempt++,speed*=.64f){
-   float yaw=clampf(speed*curvature,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
-   if(speed*fabsf(yaw)<=.52f && fabsf(yaw-speed*curvature)<.30f &&
-      arc_stop_clear(p,speed,yaw)){
-    nav_status.v=speed;nav_status.w=yaw;return;
-   }
-  }
- }
- /* Tight passages use the existing checked local velocity samples. */
- turn_limit=fminf(turn_limit,previous_speed+SPEED_RISE_STEP);
- const float speeds[]={0.0f,turn_limit,fminf(turn_limit,MAX_SPEED_MPS),
-                       fminf(turn_limit,.24f),fminf(turn_limit,.20f),fminf(turn_limit,.14f),fminf(turn_limit,.07f)};
- float moving_quality=-1e9f,moving_v=0,moving_w=0;
- for(unsigned vi=0;vi<sizeof speeds/sizeof speeds[0];vi++){
-  if(vi && speeds[vi]==speeds[vi-1])continue;
-  for(int wi=-4;wi<=5;wi++){
-  float v=speeds[vi],w=wi*NAV_OUTBOUND_MAX_OMEGA/4,clear=0;
-  /* Resolve small tracking errors without alternating fixed-rate left/right turns. */
-  if(wi==5){
-   if(v<=0 || angle>=.16f || angle<.005f)continue;
-   w=2.0f*error;
-  }
-  /* Reserve the slowest angular step for moving arcs. A pivot at twice
-     that rate clears the 25 mm/s wheel breakaway threshold with margin. */
-  if(v==0 && abs(wi)==1)continue;
-  /* For a moderate heading change, allow a slow arc only when it
-     reduces heading error and passes the same swept-footprint checks. */
-  w=clampf(w,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);
-  if(angle>.55f && v>0){
-   if(w*error<=0)continue;
-   float radius=.12f+.12f*clampf((1.6f-angle)/1.05f,0,1);
-   v=fminf(v,fabsf(w)*radius);
-  }
-  if(!candidate(p,v,w,&clear))continue;
-  float remaining=fabsf(wrap(error-w*0.45f));float quality=2*v-1.2f*remaining+.05f*fminf(clear,1.0f)-.02f*fabsf(w);
-  /* A stationary, aligned candidate scores well even when a clear arc
-     can carry the axle past a wall end. Retain the best such arc. */
-  if(v>0 && angle<=.55f && quality>moving_quality){
-   float heading=p.h+.3f*w;
-   float dx=wx-p.x,dy=wy-p.y;
-   if(dx*cosf(heading)+dy*sinf(heading)>.3f*v){
-    moving_quality=quality;moving_v=v;moving_w=w;
-   }
-  }
-  if(quality>best){best=quality;nav_status.v=v;nav_status.w=w;}
-  }
- }
- if(nav_status.v==0 && moving_v>0){
-  nav_status.v=moving_v;nav_status.w=moving_w;
- }
- /* Parallel walls constrain lateral clearance. Braking needs space ahead
-    along the straight swept path, even with a small heading error. */
- if(angle<.18f && fabsf(previous_yaw)<=YAW_STEP && tick-nav_status.scan_tick<=150 && nav_status.v<turn_limit){
-  float distance=hypotf(wx-p.x,wy-p.y);
-  for(unsigned k=1;k<sizeof speeds/sizeof speeds[0];k++){
-   float speed=speeds[k];
-   if(speed<=nav_status.v)break;
-   float stop=speed*NAV_COMMAND_TIMEOUT_MS*.001f+speed*speed/(2*NAV_BRAKE_MPS2);
-   if(stop<=distance && straight_cruise_clear(p,stop)){
-    nav_status.v=speed;nav_status.w=0;break;
-   }
-  }
- }
- if(nav_status.v==0.0f){
-  nav_status.drive_reason=nav_status.w!=0.0f?WAIT_HEADING:WAIT_CLEARANCE;
- }
+ follow_guide(p,(XY){wx,wy},limit,previous_speed,previous_yaw,corner_distance,tick,returning);
 }
 void nav_step(NavPose p,uint32_t tick,float limit){
  nav_status.lookahead_valid=0;

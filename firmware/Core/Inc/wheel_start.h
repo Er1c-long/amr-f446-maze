@@ -28,15 +28,16 @@ static inline float maze_start_duty(WheelStart *state, uint32_t now,
         state->direction = direction;
     }
     uint32_t elapsed = now - state->started_ms;
-    float floor_duty = elapsed < MOTOR_KICK_MS ? MOTOR_KICK_DUTY : 0.0f;
+    float onset = fminf(1.0f, (float)elapsed / LOW_SPEED_ASSIST_DELAY_MS);
+    float floor_duty = elapsed < MOTOR_KICK_MS ? MOTOR_KICK_DUTY * onset : 0.0f;
     /* If a slow manoeuvre still has no encoder motion, give that wheel
        one bounded breakaway ramp. A change from arc to pivot in the same
        direction shares the window. Release the extra effort on motion. */
     if (fabsf(target) <= .10f && fabsf(speed) < .003f &&
-        elapsed >= LOW_SPEED_ASSIST_DELAY_MS && elapsed < LOW_SPEED_ASSIST_END_MS) {
-        float ramp = fminf(1.0f, (float)(elapsed - LOW_SPEED_ASSIST_DELAY_MS) /
+        elapsed < LOW_SPEED_ASSIST_END_MS) {
+        float ramp = fminf(1.0f, fmaxf(0.0f, (float)elapsed - LOW_SPEED_ASSIST_DELAY_MS) /
                                  (LOW_SPEED_ASSIST_FULL_MS - LOW_SPEED_ASSIST_DELAY_MS));
-        float bridge_floor = LOW_SPEED_ASSIST_INITIAL_DUTY +
+        float bridge_floor = onset * LOW_SPEED_ASSIST_INITIAL_DUTY +
                              ramp * (LOW_SPEED_ASSIST_PEAK_DUTY - LOW_SPEED_ASSIST_INITIAL_DUTY);
         floor_duty = fmaxf(floor_duty, bridge_floor / motor_trim);
     }

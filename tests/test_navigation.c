@@ -15,7 +15,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[77];
+volatile uint32_t test_result[80];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -206,14 +206,14 @@ void run_tests(void){
  test_result[34]=floor_start(0,true);
  test_result[35]=floor_start(1,true);
  WheelStart kick={0};
- test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f,LEFT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+ test_result[36]=maze_start_duty(&kick,5300,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f ||
                  maze_start_duty(&kick,5649,.08f,0,.5f,LEFT_MOTOR_TRIM)!=.5f ||
                  maze_start_duty(&kick,6150,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f ||
                  maze_start_duty(&kick,7300,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f;
  test_result[37]=maze_start_duty(&kick,7310,.08f,.03f,.12f,LEFT_MOTOR_TRIM)!=.12f ||
-                 maze_start_duty(&kick,7400,.08f,0,.1f,LEFT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+                 maze_start_duty(&kick,7400,.08f,0,.1f,LEFT_MOTOR_TRIM)!=.1f ||
                  maze_start_duty(&kick,7410,0,0,0,LEFT_MOTOR_TRIM)!=0;
- test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f,LEFT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
+ test_result[38]=maze_start_duty(&kick,7500,-.07f,0,-.1f,LEFT_MOTOR_TRIM)!=-.1f ||
                  maze_start_duty(&kick,7510,-.07f,-.025f,-.18f,LEFT_MOTOR_TRIM)!=-.18f;
  /* The final field log contained frontier targets west of x=0. */
  nav_reset_maze();
@@ -285,8 +285,8 @@ void run_tests(void){
  /* Right encoder stopped after the clockwise return pivot began on the floor. */
  WheelStart pivot={0};
  test_result[47]=
-     maze_start_duty(&pivot,0,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
-     maze_start_duty(&pivot,149,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-MOTOR_KICK_DUTY ||
+     maze_start_duty(&pivot,0,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-.20f ||
+     fabsf(maze_start_duty(&pivot,149,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)+149.f/150.f*LOW_SPEED_ASSIST_INITIAL_DUTY)>.0001f ||
      maze_start_duty(&pivot,150,-.035f,0,-.20f,RIGHT_MOTOR_TRIM)!=-LOW_SPEED_ASSIST_INITIAL_DUTY ||
      maze_start_duty(&pivot,550,-.087f,0,-.20f,RIGHT_MOTOR_TRIM)!=-LOW_SPEED_ASSIST_PEAK_DUTY ||
      maze_start_duty(&pivot,560,-.087f,-.008f,-.20f,RIGHT_MOTOR_TRIM)!=-.20f ||
@@ -295,7 +295,7 @@ void run_tests(void){
      maze_start_duty(&pivot,1510,0,0,0,RIGHT_MOTOR_TRIM)!=0;
  /* A reversing wheel must coast down before assistance in the new direction. */
  test_result[47] |= maze_start_duty(&pivot,2000,.087f,-.09f,.1f,RIGHT_MOTOR_TRIM)!=.1f ||
-                    maze_start_duty(&pivot,2100,.087f,0,.1f,RIGHT_MOTOR_TRIM)!=MOTOR_KICK_DUTY ||
+                    maze_start_duty(&pivot,2100,.087f,0,.1f,RIGHT_MOTOR_TRIM)!=.1f ||
                     maze_start_duty(&pivot,2250,.087f,0,.1f,RIGHT_MOTOR_TRIM)!=LOW_SPEED_ASSIST_INITIAL_DUTY ||
                     maze_start_duty(&pivot,2260,.087f,.02f,.1f,RIGHT_MOTOR_TRIM)!=.1f;
  test_result[48]=!reverse_mapped_shortcut();
@@ -606,5 +606,34 @@ void run_tests(void){
   if(fabsf(x-1.785f)>.01f)test_result[76]=1;
  }
  test_result[76]|=hits<10;
+ /* Home is separated from the robot by unknown space. An unrelated open
+    frontier to the east must never become the return driving target. */
+ NavPose house={.70f,1.05f,0},remote={1.75f,1.05f,PI};
+ nav_reset_maze();room(remote,remote,100,false);nav_start(house,2.45f,1.05f,100);
+ nav_return(100);memset(nav_map,0,sizeof nav_map);
+ for(int y=19;y<=24;y++)for(int x=31;x<=42;x++)nav_map[64*y+x]=-10;
+ nav_step(remote,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[77]=nav_status.lookahead_valid || nav_status.v!=0;
+ /* Rejoin the known outbound passage while the distant home is disconnected.
+    A later live obstruction must revoke the chosen segment. */
+ nav_reset_maze();nav_start(house,2.45f,1.05f,100);
+ for(int j=0;j<=15;j++){
+  NavPose sample={.70f+.07f*j,1.05f,0};scan.pose=sample;
+  room(sample,sample,100+100*j,false);memset(nav_map,-10,sizeof nav_map);
+  nav_step(sample,100+100*j,NAV_OUTBOUND_MAX_MPS);
+ }
+ remote.h=0;nav_return(1700);room(remote,remote,1800,false);
+ memset(nav_map,-10,sizeof nav_map);for(int y=0;y<64;y++)nav_map[y*64+20]=20;
+ nav_step(remote,1800,NAV_OUTBOUND_MAX_MPS);
+ test_result[78]=!nav_status.lookahead_valid || nav_status.lookahead_x>=remote.x-.12f || nav_status.v>=0;
+ for(unsigned i=0;i<360;i++)scan.mm[i]=0;
+ scan.tick=1900;nav_scan(&scan,false);nav_step(remote,1900,NAV_OUTBOUND_MAX_MPS);
+ test_result[78]|=nav_status.v!=0 || nav_status.w!=0;
+ /* A blocked exact dock point must not send the axle out of the home cell.
+    Last field estimate was (0.341, 0.451), about 10 cm from its centre. */
+ nav_reset_maze();nav_start(origin,2.45f,1.75f,100);nav_return(200);
+ NavPose dock={.341f,.451f,1.50f};room(dock,dock,300,false);
+ memset(nav_map,0,sizeof nav_map);nav_step(dock,300,NAV_OUTBOUND_MAX_MPS);
+ test_result[79]=nav_status.state!=NAV_DONE || nav_status.v || nav_status.w;
  test_done=0x50415353;
 }
