@@ -17,7 +17,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[89];
+volatile uint32_t test_result[90];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -741,6 +741,14 @@ void run_tests(void){
    if(fabsf(past)<.025f && fabsf(yaw_rate)<.15f)settled=true;
   }
   test_result[88]|=!settled || extreme>.001f || side*(start.x-1.75f)<.15f;
+ }
+ for(int sign=-1;sign<=1;sign+=2){
+  float duty=wheel_duty_step(sign*.5f,0,sign*.4f,sign*.2f,.10f,true);
+  test_result[89]|=fabsf(duty-sign*.35f)>.001f;
+  duty=wheel_duty_step(sign*.5f,sign*.8f,sign*.2f,sign*.4f,.10f,true);
+  test_result[89]|=fabsf(duty-sign*.60f)>.001f;
+  duty=wheel_duty_step(sign*.02f,-sign*.4f,sign*.4f,-sign*.1f,.10f,true);
+  test_result[89]|=fabsf(duty)>.101f;
  }
  test_done=0x50415353;
 }

@@ -737,7 +737,8 @@ static void control_task(void *arg){
     if(right<0)ur=fminf(0,ur);
     ul=clip(ul,-MOTOR_DUTY_LIMIT,MOTOR_DUTY_LIMIT);ur=clip(ur,-MOTOR_DUTY_LIMIT,MOTOR_DUTY_LIMIT);
     float slew=MOTOR_SLEW_PER_S*dt;
-    applied_l+=clip(ul-applied_l,-slew,slew);applied_r+=clip(ur-applied_r,-slew,slew);
+    applied_l=wheel_duty_step(applied_l,ul,s.vl,left,slew,autonomous);
+    applied_r=wheel_duty_step(applied_r,ur,s.vr,right,slew,autonomous);
     stall_l=(fabsf(left)>.025f&&fabsf(s.vl)<.003f)?stall_l+dt:0;
     stall_r=(fabsf(right)>.025f&&fabsf(s.vr)<.003f)?stall_r+dt:0;
     if(stall_l>1.5f||stall_r>1.5f)fail(F_STALL);

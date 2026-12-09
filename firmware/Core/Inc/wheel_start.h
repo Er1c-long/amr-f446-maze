@@ -44,4 +44,16 @@ static inline float maze_start_duty(WheelStart *state, uint32_t now,
     if (floor_duty == 0.0f) return duty;
     return direction * fmaxf(direction * duty, floor_duty);
 }
+/* Release excess drive faster when encoder speed leads the target.
+   The extra slew allowance only removes duty in the direction of motion. */
+static inline float wheel_duty_step(float applied, float demand, float speed,
+                                    float target, float step, bool autonomous)
+{
+    if (autonomous && applied * speed > 0 && (applied-demand)*speed > 0) {
+        float excess = fabsf(speed) - copysignf(1.f,speed)*target;
+        float extra = step * .5f * fminf(1.f,fmaxf(0.f,(excess-.03f)/.12f));
+        applied -= copysignf(fminf(fabsf(applied),fminf(extra,fabsf(demand-applied))),applied);
+    }
+    return applied + fminf(step,fmaxf(-step,demand-applied));
+}
 #endif

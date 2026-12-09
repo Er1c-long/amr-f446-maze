@@ -670,20 +670,27 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
  float speed=turn_speed(angle),straight=clampf(1-angle/.40f,0,1);
  speed+=fmaxf(0,limit-speed)*straight*straight;
  float approach_speed=fmaxf(previous_speed,travel_speed);
- float fall_step=SPEED_FALL_STEP+.035f*clampf(approach_speed,0,1);
+ float fall_step=SPEED_FALL_STEP+.060f*clampf(approach_speed,0,1);
  speed=clampf(fmaxf(speed,previous_speed-fall_step),0,limit);
  if(fabsf(curvature)>.001f){
   speed=fminf(speed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
   speed=fminf(speed,sqrtf(.52f/fabsf(curvature)));
  }
+ /* Keep turning room beyond the braking ramp. Include one additional
+    100 ms planning interval at the higher of wheel and command speed. */
+ float extra_room=.08f+.10f*approach_speed;
  if(isfinite(corner_distance))
   speed=fminf(speed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+
-                          2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.14f-.25f*approach_speed)));
+                          2*NAV_BRAKE_MPS2*fmaxf(0,corner_distance-.14f-.25f*approach_speed-extra_room)));
  /* Limit the approach to nearby surfaces while there is still room to
     brake. Work in travel heading, so the same rule covers reverse. */
  if(maze_coordinates){
   float ux=cosf(p.h),uy=sinf(p.h),gap=.32f;
+  /* A perpendicular perimeter wall is known even if a shiny panel
+     produces a gap in this sweep. Oblique and internal walls use lidar. */
   float wall_ahead=INFINITY;
+  if(fabsf(ux)>.94f)wall_ahead=((ux>0?3.5f:0)-p.x)/ux;
+  if(fabsf(uy)>.94f)wall_ahead=((uy>0?3.5f:0)-p.y)/uy;
   for(unsigned i=0;i<obstacle_n;i++){
    float x=obstacles[i].x-p.x,y=obstacles[i].y-p.y;
    float ahead=x*ux+y*uy,range_sq=x*x+y*y;
@@ -692,7 +699,7 @@ static void follow_guide(NavPose p,XY guide,float limit,float previous_speed,flo
    if(ahead>0 && ahead*ahead>.50f*range_sq && range_sq<gap*gap)gap=sqrtf(range_sq);
   }
   if(isfinite(wall_ahead)){
-   float room=fmaxf(0,wall_ahead-ROBOT_RADIUS_M-NAV_MARGIN_M-.08f-.18f*approach_speed);
+   float room=fmaxf(0,wall_ahead-ROBOT_RADIUS_M-NAV_MARGIN_M-.08f-.18f*approach_speed-extra_room);
    speed=fminf(speed,sqrtf(NAV_TIGHT_ARC_MAX_MPS*NAV_TIGHT_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*room));
   }
   if(gap<.32f){
