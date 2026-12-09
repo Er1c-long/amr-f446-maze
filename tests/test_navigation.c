@@ -3,6 +3,7 @@
 #include "pose_motion.h"
 #include "course_route.h"
 #include "dec09_junction.inc"
+#include "dec09_margin.inc"
 #include <math.h>
 #include <string.h>
 #define PI 3.14159265358979323846f
@@ -13,7 +14,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[72];
+volatile uint32_t test_result[74];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -357,9 +358,9 @@ void run_tests(void){
  }
  test_result[52]|=nav_status.state!=NAV_AT_EXIT;
  int wall=42*64+35;
- nav_align_maze();
- test_result[53]=nav_map[wall]<8 || nav_active() || nav_status.scan_tick!=0;
- nav_reset();nav_align_maze();
+ nav_reset_maze();
+ test_result[53]=nav_map[wall]!=0 || nav_active() || nav_status.scan_tick!=0;
+ nav_reset();nav_reset_maze();
  test_result[53]|=nav_map[wall]!=0;
  /* Last pose before fault 64 at the wall end. Cross the inflation boundary
     and hand control back to the regular planner on the recorded map. */
@@ -550,5 +551,19 @@ void run_tests(void){
  nav_start(junction,2.45f,1.75f,100);
  nav_step(junction,100,NAV_OUTBOUND_MAX_MPS);
  test_result[71]=!nav_status.lookahead_valid || nav_status.lookahead_y<junction.y+.24f;
+ NavPose trapped={2.617f,2.852f,1.563f};
+ nav_reset_maze();scan.pose=trapped;scan.tick=100;
+ memcpy(scan.mm,margin_scan,sizeof scan.mm);nav_scan(&scan,false);
+ for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=margin_rows[i/64][i%64]=='2'?20:margin_rows[i/64][i%64]=='1'?-10:0;
+ nav_start(trapped,3.15f,3.15f,100);nav_step(trapped,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[72]=nav_status.v==0 && fabsf(nav_status.w)<.40f;
+ /* Integrate one control interval, then recheck the same stationary walls. */
+ trapped.h+=nav_status.w*.1f;
+ nav_step(trapped,200,NAV_OUTBOUND_MAX_MPS);
+ test_result[72]|=nav_status.v<=0;
+ nav_map[wall]=20;nav_return(200);
+ test_result[73]=nav_map[wall]!=20;
+ nav_stop();nav_start(origin,2.45f,1.75f,300);
+ test_result[73]|=nav_map[wall]!=0 || nav_status.scans!=0;
  test_done=0x50415353;
 }

@@ -217,8 +217,8 @@ static bool plan_on_map(NavPose p,float gx,float gy,PlanMode mode,float *wx,floa
    /* Retain the axle's transverse coordinate on a cardinal A* run.
       Grid-centre quantisation alone must not steer a straight corridor. */
    XY along=q;
-   if(i%NAV_W==start%NAV_W && fabsf(heading_x)<.08f)along.x=p.x;
-   else if(i/NAV_W==start/NAV_W && fabsf(heading_y)<.08f)along.y=p.y;
+   if(i%NAV_W==start%NAV_W && fabsf(heading_x)<.18f)along.x=p.x;
+   else if(i/NAV_W==start/NAV_W && fabsf(heading_y)<.18f)along.y=p.y;
    else along=(XY){p.x,p.y};
    if((along.x!=p.x || along.y!=p.y) && sight(p,along,false)){
     *wx=along.x;*wy=along.y;return true;
@@ -374,14 +374,10 @@ static void reset_navigation(void){
 void nav_reset(void){
  memset(nav_map,0,sizeof nav_map);reset_navigation();maze_coordinates=false;
 }
-void nav_align_maze(void){
- if(!maze_coordinates)nav_reset();
- else reset_navigation();
- maze_coordinates=true;
-}
 void nav_reset_maze(void){nav_reset();maze_coordinates=true;}
 bool nav_start(NavPose p,float x,float y,uint32_t tick){
  if(!isfinite(x)||!isfinite(y)||cell(x,y)<0||cell(p.x,p.y)<0||nav_active())return false;
+ if(maze_coordinates && nav_status.state!=NAV_IDLE)nav_reset_maze();
  nav_status.home_x=p.x;nav_status.home_y=p.y;nav_status.exit_x=x;nav_status.exit_y=y;nav_status.state=NAV_EXPLORE;
  begin_course_leg(p,x,y);nav_status.drive_reason=DRIVE_OK;explore_only=false;mission_start=last_progress=tick;progress_x=p.x;progress_y=p.y;nav_status.exit_ms=nav_status.return_ms=0;blocked_runs=0;return true;
 }
@@ -471,7 +467,10 @@ static bool leave_rounded_margin(NavPose p,float limit){
   if(fabsf(error)<fabsf(turn)&&clear_wall_end_step(p,heading))turn=error;
  }
  if(turn==2*PI)return false;
- nav_status.w=clampf(2*turn,-MAX_OMEGA_RADPS,MAX_OMEGA_RADPS);
+ /* Even a sub-degree error can put the axle on the wrong side of the
+    clearance boundary. Move both wheels above breakaway until the actual
+    travel heading clears the same segment on the next fresh scan. */
+ nav_status.w=copysignf(clampf(2*fabsf(turn),.50f,MAX_OMEGA_RADPS),turn);
  nav_status.drive_reason=WAIT_HEADING;
  return true;
 }
@@ -661,8 +660,8 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
   float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
   float allowed=turn_limit;
-  if(angle<.30f){
-   float straight=clampf(1-angle/.30f,0,1);
+  if(angle<.40f){
+   float straight=clampf(1-angle/.40f,0,1);
    allowed+=(limit-allowed)*straight*straight;
   }
   /* Ease off the previous command on bend entry. Braking distance, local
@@ -674,10 +673,12 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   }
   /* Approach the observed change of direction at rolling turn speed. */
   if(isfinite(corner_distance)){
-   float room=fmaxf(0,corner_distance-.18f);
+   float room=fmaxf(0,corner_distance-.10f);
    allowed=fminf(allowed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*room));
   }
-  float speed=fminf(allowed,fminf(stop_limit,previous_speed+SPEED_RISE_STEP));
+  float rise=SPEED_RISE_STEP;
+  if(previous_speed>.18f && angle<.20f && distance>.45f)rise=.14f;
+  float speed=fminf(allowed,fminf(stop_limit,previous_speed+rise));
   int attempts=(previous_speed>.30f && angle>.18f)?3:1;
   for(int attempt=0;attempt<attempts && speed>.02f;attempt++,speed*=.64f){
    float yaw=clampf(speed*curvature,previous_yaw-YAW_STEP,previous_yaw+YAW_STEP);

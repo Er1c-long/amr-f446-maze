@@ -32,7 +32,7 @@ def execute(name):
     return uc.reg_read(UC_ARM_REG_R0)
 
 execute('run_tests')
-checks = struct.unpack('<72I', uc.mem_read(symbols['test_result'], 72*4))
+checks = struct.unpack('<74I', uc.mem_read(symbols['test_result'], 74*4))
 done = struct.unpack('<I', uc.mem_read(symbols['test_done'], 4))[0]
 replay_error = execute('footprint_regression')
 rows = list(struct.iter_unpack('<4I', uc.mem_read(symbols['replay_result'], 96)))

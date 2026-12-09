@@ -26,7 +26,6 @@ extern int8_t nav_map[NAV_CELLS];
 extern NavStatus nav_status;
 void nav_reset(void);
 void nav_reset_maze(void);
-void nav_align_maze(void);
 bool nav_start(NavPose p,float x,float y,uint32_t tick);
 bool nav_explore(NavPose p,uint32_t tick);
 void nav_exit_handoff(uint32_t tick,float left,float right);

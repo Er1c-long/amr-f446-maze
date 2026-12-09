@@ -38,9 +38,9 @@
 #define MAX_SPEED_MPS 0.28f  /* Shared straight-line cruise target for GOTO and autonomous navigation. */
 #define NAV_OUTBOUND_MAX_MPS 1.05f
 #define NAV_RETURN_MAX_MPS 0.84f
-#define NAV_MANEUVER_MAX_MPS .48f
+#define NAV_MANEUVER_MAX_MPS .55f
 #define NAV_COMMAND_TIMEOUT_MS 350u
-#define NAV_ARC_MAX_MPS 0.32f
+#define NAV_ARC_MAX_MPS 0.36f
 #define NAV_TIGHT_ARC_MAX_MPS 0.16f
 #define NAV_OUTBOUND_MAX_OMEGA 1.80f
 #define MAX_OMEGA_RADPS 1.2f

@@ -242,8 +242,17 @@ static void imu_task(void *arg){
    }
    if(issue!=IMU_OK){
     hal_error=HAL_I2C_GetError(&hi2c2);
-    if(moving()&&!bench_until)fail_imu(issue,hal_error);
-    HAL_I2C_DeInit(&hi2c2);HAL_I2C_Init(&hi2c2);
+    HAL_I2C_DeInit(&hi2c2);
+    bool reset_ok=HAL_I2C_Init(&hi2c2)==HAL_OK;
+    /* Retry one transient bus/arbitration error while the last gyro sample
+       is fresh. Only a complete new burst can refresh the sample timestamp. */
+    if(reset_ok && issue==IMU_IRQ_ERROR && imu_ready && sample_age(imu_stamp)<30 &&
+       (hal_error==HAL_I2C_ERROR_BERR || hal_error==HAL_I2C_ERROR_ARLO) &&
+       !__HAL_I2C_GET_FLAG(&hi2c2,I2C_FLAG_BUSY) &&
+       HAL_I2C_Mem_Read(&hi2c2,MPU_ADDR,0x3B,1,b,sizeof b,4)==HAL_OK &&
+       sample_age(imu_stamp)<50){
+     app_diag.imu_errors++;issue=IMU_OK;
+    }else if(moving()&&!bench_until)fail_imu(issue,hal_error);
    }
    osMutexRelease(i2c_mutex);
   }else if(moving()&&!bench_until)fail_imu(issue,0);
@@ -465,7 +474,7 @@ static void planner_task(void *arg){
    else if(c.epoch!=stop_epoch){command_result=2;}
    else if(c.kind==4){if(MOTOR_ENABLE&&!faults&&!board_estop()&&!moving())armed=1;else command_result=2;}
    else if(c.kind==3||c.kind==7||c.kind==19){
-    if(!moving()&&fabsf(s.vl)<.01f&&fabsf(s.vr)<.01f){reset_x=c.x;reset_y=c.y;reset_request=1;exit_configured=false;if(c.kind==19)nav_align_maze();else nav_reset();osMessageQueueReset(Q_Path);osMessageQueueReset(Q_Scan);}
+    if(!moving()&&fabsf(s.vl)<.01f&&fabsf(s.vr)<.01f){reset_x=c.x;reset_y=c.y;reset_request=1;exit_configured=false;if(c.kind==19)nav_reset_maze();else nav_reset();osMessageQueueReset(Q_Path);osMessageQueueReset(Q_Scan);}
     else command_result=2;
    }else if(c.kind==8){if(!moving()){exit_x=c.x;exit_y=c.y;exit_configured=true;}else command_result=2;}
    else if(c.kind==10){if(!moving()){auto_mode=0;nav_stop();}else command_result=2;}

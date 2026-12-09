@@ -176,14 +176,12 @@ class Monitor:
             if any(i not in range(5) for i in cell):raise ValueError
         except ValueError:
             self.notice.set("起点 X、Y 应为 0 至 4 的整数");return
-        reuse=messagebox.askyesnocancel("对齐起点",f"请把车轴中点放在 {cell} 格中心，车头朝 +Y。\n是：沿用本次通电的迷宫地图\n否：更换场地，清图后重新建图",parent=self.root)
-        if reuse is None:return
+        if not messagebox.askokcancel("对齐起点",f"请把车轴放在 {cell} 格中心，车头朝 +Y。确认后清除上轮地图，开始本轮扫描。",parent=self.root):return
         if (not self.healthy(time.monotonic()) or self.nav[9] or self.pose[4]==1 or
                 self.active or self.waiting or self.pending_home or self.steps):return
         self.confirmed_home=None
         self.target=None
         self.steps=[("STOP",2,0)]
-        if not reuse:self.steps.append(("CLEAR",7,0))
         self.steps.append((f"HOME {cell[0]} {cell[1]}",19,0))
         self.notice.set("正在对齐，等待主板回传起点位姿")
 
@@ -282,6 +280,7 @@ class Monitor:
                 if len(self.buf)>8192:self.buf.clear()
                 if self.steps or self.active or self.waiting or self.pending_home:
                     if self.pose and self.pose[5]==64:self.stop("路径受阻或净空不足（故障 64），已发送 STOP")
+                    elif self.pose and self.pose[5]&1:self.stop("IMU 通信或采样故障（1），已发送 STOP，请查看 IMU 和 HAL 诊断")
                     elif self.pose and self.pose[5]&2:self.stop("主板串口故障（2），已发送 STOP；请查看日志中的 U 帧")
                     elif self.pose and self.pose[5]&16:self.stop("雷达数据超时（16），已发送 STOP")
                     elif not self.healthy(now):self.stop("遥测或传感器异常，已发送 STOP")
@@ -292,6 +291,7 @@ class Monitor:
                         if code==4 and not self.at_home(self.target[:2]):
                             self.stop("起点位姿未确认，已停止")
                         else:
+                            if code==5:self.confirmed_home=None
                             self.waiting=(cmd,code,armed);self.deadline=now+2;self.send(cmd)
         except (OSError,serial.SerialException) as e:
             self.disconnect();self.notice.set(str(e))
