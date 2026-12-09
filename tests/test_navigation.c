@@ -4,6 +4,7 @@
 #include "course_route.h"
 #include "dec09_junction.inc"
 #include "dec09_margin.inc"
+#include "dec09_boundary.inc"
 #include "dec09_corridor_pause.inc"
 #include <math.h>
 #include <string.h>
@@ -15,7 +16,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[80];
+volatile uint32_t test_result[84];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -635,5 +636,39 @@ void run_tests(void){
  NavPose dock={.341f,.451f,1.50f};room(dock,dock,300,false);
  memset(nav_map,0,sizeof nav_map);nav_step(dock,300,NAV_OUTBOUND_MAX_MPS);
  test_result[79]=nav_status.state!=NAV_DONE || nav_status.v || nav_status.w;
+ /* Stationary lidar/map composites before three Dec 9 WAIT_PATH faults.
+    Both north-edge poses can rotate towards a verified inward step. The
+    start with a close unclassified return must still remain stationary. */
+ const NavPose edge_pose[]={{.349f,1.051f,1.182f},{2.929f,3.304f,.199f},{2.731f,3.301f,.402f}};
+ const uint16_t *edge_ranges[]={edge_mm0,edge_mm1,edge_mm2};
+ const char (*edge_rows[])[65]={edge_rows0,edge_rows1,edge_rows2};
+ for(unsigned trial=0;trial<3;trial++){
+  NavPose p=edge_pose[trial];
+  nav_reset_maze();
+  nav_start(p,3.15f,3.15f,100);
+  NavScan recent={.pose=p,.tick=200};
+  memcpy(recent.mm,edge_ranges[trial],sizeof recent.mm);
+  nav_scan(&recent,false);
+  for(int y=0;y<NAV_W;y++)for(int x=0;x<NAV_W;x++){
+   char value=edge_rows[trial][y][x];
+   nav_map[y*NAV_W+x]=value=='2'?20:value=='1'?-10:0;
+  }
+  nav_step(p,200,NAV_OUTBOUND_MAX_MPS);
+  test_result[80+trial]=nav_status.v!=0 || (trial ? nav_status.w>=0 : nav_status.w!=0);
+ }
+ /* From the soft margin the same controller may creep inward, but stale
+    lidar or an axle inside the hard clearance must revoke the command. */
+ NavPose edge={2.73f,3.301f,-PI/2};
+ nav_reset_maze();nav_start(edge,2.73f,2.45f,100);
+ NavScan clear={.pose=edge,.tick=200};
+ for(int a=0;a<360;a++)clear.mm[a]=1000;
+ nav_scan(&clear,false);memset(nav_map,-10,sizeof nav_map);
+ nav_step(edge,200,NAV_OUTBOUND_MAX_MPS);
+ test_result[83]=nav_status.v<=0 || nav_status.v>.06f || nav_status.w!=0;
+ nav_step(edge,380,NAV_OUTBOUND_MAX_MPS);
+ test_result[83]|=nav_status.v!=0 || nav_status.w!=0;
+ edge.y=3.33f;clear.pose=edge;clear.tick=500;nav_scan(&clear,false);
+ memset(nav_map,-10,sizeof nav_map);nav_step(edge,500,NAV_OUTBOUND_MAX_MPS);
+ test_result[83]|=nav_status.v!=0 || nav_status.w!=0;
  test_done=0x50415353;
 }

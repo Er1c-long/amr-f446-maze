@@ -417,6 +417,10 @@ void nav_exit_handoff(uint32_t tick,float left,float right){
  if(elapsed>=100 && age<elapsed && age<=250 && obstacle_n>=18)nav_return(tick);
 }
 void nav_stop(void){nav_status.v=nav_status.w=0;if(nav_active()||nav_status.state==NAV_AT_EXIT)nav_status.state=NAV_STOPPED;}
+/* Distance to the inside face of the nearest external wall. */
+static float boundary_gap(float x,float y){
+ return fminf(fminf(x,3.5f-x),fminf(y,3.5f-y))-.5f*MAZE_WALL_THICKNESS_M;
+}
 /* Only for an axle stranded in a rounded inflation cell. Check the entire
    short segment against the occupied squares and the latest lidar surfaces. */
 static bool clear_wall_end_step(NavPose p,float heading){
@@ -425,8 +429,11 @@ static bool clear_wall_end_step(NavPose p,float heading){
  const float ex=p.x+length*ux,ey=p.y+length*uy;
  const float low_x=fminf(p.x,ex),high_x=fmaxf(p.x,ex);
  const float low_y=fminf(p.y,ey),high_y=fmaxf(p.y,ey);
- const float edge=clearance+.5f*MAZE_WALL_THICKNESS_M;
- if(low_x<edge||low_y<edge||high_x>3.5f-edge||high_y>3.5f-edge||isblocked(cell(ex,ey)))return false;
+ /* Inside the comfort margin, allow only a fully checked step back out.
+    Keep a 1 cm reserve at the boundary and at live lidar surfaces. */
+ const float recovery_min=ROBOT_RADIUS_M+.010f;
+ if(boundary_gap(p.x,p.y)<=recovery_min || boundary_gap(ex,ey)<clearance ||
+    isblocked(cell(ex,ey)))return false;
  int start=cell(p.x,p.y),lo=cell(low_x,low_y),hi=cell(high_x,high_y);
  for(int y=lo/NAV_W;y<=hi/NAV_W;y++)for(int x=lo%NAV_W;x<=hi%NAV_W;x++)
   if(nav_map[y*NAV_W+x]>FREE)return false;
@@ -462,9 +469,16 @@ static bool clear_wall_end_step(NavPose p,float heading){
  }
  for(unsigned k=0;k<obstacle_n;k++){
   float dx=obstacles[k].x-p.x,dy=obstacles[k].y-p.y;
-  float along=clampf(dx*ux+dy*uy,0,length);
-  dx-=along*ux;dy-=along*uy;
-  if(dx*dx+dy*dy<=clearance*clearance)return false;
+  float projection=dx*ux+dy*uy;
+  float start_sq=dx*dx+dy*dy;
+  if(start_sq<=clearance*clearance){
+   if(start_sq<=recovery_min*recovery_min || projection>=0 ||
+      start_sq-2*length*projection+length*length<=clearance*clearance)return false;
+  }else{
+   float along=clampf(projection,0,length);
+   dx-=along*ux;dy-=along*uy;
+   if(dx*dx+dy*dy<=clearance*clearance)return false;
+  }
  }
  return true;
 }
@@ -493,6 +507,8 @@ static bool leave_rounded_margin(NavPose p,float limit){
 static bool straight_cruise_clear(NavPose p,float stop){
  if(stop<=0)return false;
  float c=cosf(p.h),s=sinf(p.h);
+ if(maze_coordinates && fminf(boundary_gap(p.x,p.y),boundary_gap(p.x+stop*c,p.y+stop*s))
+    <ROBOT_RADIUS_M+NAV_MARGIN_M)return false;
  int steps=(int)ceilf(stop/(NAV_RES*.5f));
  float step=stop/steps;
  int previous_cell=cell(p.x,p.y);
@@ -549,6 +565,9 @@ static XY corridor_guide(NavPose p,XY guide){
   if(along<-.04f || along>fminf(length,.40f) || fabsf(side)<.16f)continue;
   if(side>0)left=fminf(left,side);else right=fminf(right,-side);
  }
+ /* Bias outbound steering only when a side is within 6 cm of the
+    planning margin. Open stretches retain the planner's original guide. */
+ if(nav_status.state!=NAV_RETURN && fminf(left,right)>=ROBOT_RADIUS_M+NAV_MARGIN_M+.06f)return guide;
  float shift=clampf(left-right,-.10f,.10f);
  if(fabsf(shift)<.015f)return guide;
  float lead=fminf(length,.45f);
@@ -749,7 +768,8 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  if(hypotf(p.x-progress_x,p.y-progress_y)>.05f){last_progress=tick;progress_x=p.x;progress_y=p.y;}
  if(ok)path_wait_since=0;
  if(!ok && !path_wait_since){path_wait_since=tick;probe_heading=p.h;}
- if(!ok && tick-last_progress<=15000 && leave_rounded_margin(p,limit)){blocked_runs=0;return;}
+ if(!ok && tick-last_progress<=15000 && tick-nav_status.scan_tick<=150 &&
+    leave_rounded_margin(p,limit)){blocked_runs=0;return;}
  /* A round footprint can observe another angle without translating. Use a
     bounded sweep while the graph is disconnected, then keep the timeout. */
  if(!ok && maze_coordinates && tick-last_progress<=15000 && tick-nav_status.scan_tick<=150 &&
@@ -767,7 +787,7 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  if(!ok){nav_status.drive_reason=WAIT_PATH;++blocked_runs;if(tick-last_progress>15000)nav_status.state=NAV_BLOCKED;return;}blocked_runs=0;
 
  nav_status.stuck_ms=tick-last_progress;if(nav_status.stuck_ms>15000){nav_status.drive_reason=NO_PROGRESS;nav_status.state=NAV_BLOCKED;return;}
- if(returning && maze_coordinates && distance_left>.45f){
+ if(maze_coordinates && distance_left>.45f){
   XY guide=corridor_guide(p,(XY){wx,wy});wx=guide.x;wy=guide.y;
  }
  nav_status.lookahead_x=wx;nav_status.lookahead_y=wy;nav_status.lookahead_valid=1;
