@@ -127,7 +127,10 @@ static void begin_course_leg(NavPose p,float x,float y){
  inflate();
  course_count=course_path_with_edges(course_id(p.x,p.y),destination,p.h,course_cells,measured_course_edge);
 }
-static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool exit_region,float *wx,float *wy){
+typedef enum { PLAN_WAYPOINT, PLAN_FRONTIER, PLAN_DESTINATION, PLAN_OPENING } PlanMode;
+static bool plan_on_map(NavPose p,float gx,float gy,PlanMode mode,float *wx,float *wy){
+ bool search_frontier=mode==PLAN_FRONTIER,preview=mode==PLAN_OPENING;
+ bool exit_region=mode==PLAN_DESTINATION || preview;
  int start=cell(p.x,p.y);goal_cell=cell(gx,gy);frontier_search=search_frontier;
  /* An accepted exit cell centre can differ by at most three Manhattan steps. */
  diagonal_route=exit_region;
@@ -174,9 +177,10 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
    int x=i%NAV_W+dx[k],y=i/NAV_W+dy[k];
    if(x<0||x>=NAV_W||y<0||y>=NAV_W)continue;
    int j=y*NAV_W+x;
-   if(!traversable(j)||positions[j]==-2)continue;
+   if(isblocked(j)||positions[j]==-2||(!preview && nav_map[j]>FREE))continue;
    if(k>=4 && (!traversable(i+dx[k])||!traversable(i+dy[k]*NAV_W)))continue;
    unsigned cost=costs[i]+(diagonal_route?(k>=4?14:10):1);
+   if(preview && nav_map[j]>FREE)cost+=16;
    if(nav_status.state==NAV_RETURN && diagonal_route && (near_wall[j/8]&(1u<<(j%8))))cost+=3;
    if(cost<costs[j]){costs[j]=cost;parents[j]=(uint16_t)i;push(j);}
   }
@@ -187,6 +191,17 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
  nav_status.expanded=count;if(found<0)return false;
  XY end=center(found);nav_status.goal_x=end.x;nav_status.goal_y=end.y;nav_status.path_cells=0;
  for(int i=found;i!=start;i=parents[i])nav_status.path_cells++;
+ if(preview){
+  /* Only the observed, directly visible prefix can become a motor target. */
+  float remaining=hypotf(p.x-gx,p.y-gy);
+  for(int i=found;i!=start;i=parents[i]){
+   XY q=center(i);float d=hypotf(q.x-p.x,q.y-p.y);
+   if(d>=.28f && d<=.70f && hypotf(q.x-gx,q.y-gy)+.20f<remaining && sight(p,q,true)){
+    *wx=q.x;*wy=q.y;return true;
+   }
+  }
+  return false;
+ }
  if(exit_region && sight(p,end,true)){
   *wx=end.x;
   *wy=end.y;
@@ -220,7 +235,7 @@ static bool plan_on_map(NavPose p,float gx,float gy,bool search_frontier,bool ex
 }
 bool nav_plan(NavPose p,float gx,float gy,bool search_frontier,float *wx,float *wy){
  inflate();
- return plan_on_map(p,gx,gy,search_frontier,false,wx,wy);
+ return plan_on_map(p,gx,gy,search_frontier?PLAN_FRONTIER:PLAN_WAYPOINT,wx,wy);
 }
 static void evidence(int i,int delta){if(i>=0&&i<NAV_CELLS)nav_map[i]=(int8_t)clampf(nav_map[i]+delta,-40,40);}
 static void ray(float x0,float y0,float x1,float y1,bool hit){
@@ -564,11 +579,11 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   nav_status.drive_reason=LEG_TIMEOUT;nav_status.state=NAV_BLOCKED;return;
  }
  if(returning)limit=fminf(limit,fminf(NAV_RETURN_MAX_MPS,1.8f*distance_left));
- float wx=0,wy=0;
+ float wx=0,wy=0,corner_distance=INFINITY;
  inflate();
  /* Re-evaluate the shortest observed route first, even between course centres. */
  bool mapped_exit=(returning||maze_coordinates) && !seeking_frontier &&
-                  plan_on_map(p,gx,gy,false,true,&wx,&wy);
+                  plan_on_map(p,gx,gy,PLAN_DESTINATION,&wx,&wy);
  if(!returning && !mapped_exit && (had_mapped_route || blocked_runs==5))begin_course_leg(p,gx,gy);
  had_mapped_route=mapped_exit;
  if(!mapped_exit && !seeking_frontier && course_count){
@@ -587,24 +602,32 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
    gx=course_axis(waypoint%5);gy=course_axis(waypoint/5);
   }
  }
- bool ok=mapped_exit || plan_on_map(p,gx,gy,seeking_frontier,false,&wx,&wy);
+ /* When the layout sends us sideways or away near the exit, inspect a
+    measured opening first. Keep following a waypoint that makes progress. */
+ bool preview=!returning && maze_coordinates && !seeking_frontier && !mapped_exit &&
+              distance_left<=1.50f && (!course_count ||
+              hypotf(gx-destination_x,gy-destination_y)>distance_left-.15f) &&
+              plan_on_map(p,destination_x,destination_y,PLAN_OPENING,&wx,&wy);
+ bool ok=mapped_exit || preview || plan_on_map(p,gx,gy,seeking_frontier?PLAN_FRONTIER:PLAN_WAYPOINT,&wx,&wy);
  if(!ok&&!seeking_frontier){
   /* When the nominal next cell is unreachable, explore toward the mission
      exit instead of searching the unknown fringe around that same wall. */
-  ok=plan_on_map(p,destination_x,destination_y,true,false,&wx,&wy);
+  ok=plan_on_map(p,destination_x,destination_y,PLAN_FRONTIER,&wx,&wy);
   if(!returning)nav_status.state=NAV_EXPLORE;
  }
  else if(ok&&!seeking_frontier){
   if(!returning)nav_status.state=NAV_TO_EXIT;
   /* A visible adjacent course centre is a stable steering target. A* still
      supplies the lookahead when an occupied or unknown cell cuts the line. */
-  if(!mapped_exit && course_count && sight(p,(XY){gx,gy},false)){
+  if(!preview && !mapped_exit && course_count && sight(p,(XY){gx,gy},false)){
    wx=gx;wy=gy;
    /* Consecutive course cells on the same visible axis share a braking horizon. */
    for(unsigned j=1;j<course_count;j++){
     XY next={course_axis(course_cells[j]%5),course_axis(course_cells[j]/5)};
     if(fabsf(next.x-p.x)>.07f && fabsf(next.y-p.y)>.07f){
      float inbound=hypotf(wx-p.x,wy-p.y);
+     if(inbound>.03f && (next.x-wx)*(wx-p.x)+(next.y-wy)*(wy-p.y)<.3f*.70f*inbound)
+      corner_distance=inbound;
      if(previous_speed>.30f && inbound<.45f && inbound>.03f &&
         (wx-p.x)*cosf(p.h)+(wy-p.y)*sinf(p.h)>.90f*inbound){
       XY lead={wx+.40f*(next.x-wx),wy+.40f*(next.y-wy)};
@@ -631,7 +654,10 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
  float angle=fabsf(error),distance=hypotf(wx-p.x,wy-p.y);
  float turn_limit=angle<=1.60f?fminf(limit,turn_speed(angle)):0;
  if(turn_limit>0 && tick-nav_status.scan_tick<=150){
-  float curvature=2*sinf(error)/clampf(distance,.16f,.48f);
+  /* Increase the tracking horizon progressively at cruising speed, so a
+     small heading error on a distant guide does not provoke a sharp turn. */
+  float horizon=.48f+.16f*clampf((previous_speed-.40f)/.40f,0,1);
+  float curvature=2*sinf(error)/clampf(distance,.16f,horizon);
   float delay=NAV_COMMAND_TIMEOUT_MS*.001f*NAV_BRAKE_MPS2;
   float stop_limit=sqrtf(delay*delay+2*NAV_BRAKE_MPS2*distance)-delay;
   float allowed=turn_limit;
@@ -645,6 +671,11 @@ static void plan_leg(NavPose p,uint32_t tick,float limit,float previous_speed,bo
   if(fabsf(curvature)>.001f){
    allowed=fminf(allowed,NAV_OUTBOUND_MAX_OMEGA/fabsf(curvature));
    allowed=fminf(allowed,sqrtf(.52f/fabsf(curvature)));
+  }
+  /* Approach the observed change of direction at rolling turn speed. */
+  if(isfinite(corner_distance)){
+   float room=fmaxf(0,corner_distance-.18f);
+   allowed=fminf(allowed,sqrtf(NAV_ARC_MAX_MPS*NAV_ARC_MAX_MPS+2*NAV_BRAKE_MPS2*room));
   }
   float speed=fminf(allowed,fminf(stop_limit,previous_speed+SPEED_RISE_STEP));
   int attempts=(previous_speed>.30f && angle>.18f)?3:1;

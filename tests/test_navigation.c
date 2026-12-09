@@ -2,6 +2,7 @@
 #include "app_config.h"
 #include "pose_motion.h"
 #include "course_route.h"
+#include "dec09_junction.inc"
 #include <math.h>
 #include <string.h>
 #define PI 3.14159265358979323846f
@@ -12,7 +13,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[71];
+volatile uint32_t test_result[72];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -541,5 +542,13 @@ void run_tests(void){
  nav_start(origin,3.15f,3.15f,100);nav_return(100);
  nav_step(approach,100,NAV_OUTBOUND_MAX_MPS);
  test_result[70]=!nav_status.lookahead_valid || nav_status.v>=0 || nav_status.w>=0;
+ /* A verified opening to the north precedes the long loop to the east. */
+ NavPose junction={2.423f,.352f,-.067f};
+ nav_reset_maze();scan.pose=junction;scan.tick=100;
+ memcpy(scan.mm,junction_scan,sizeof scan.mm);nav_scan(&scan,false);
+ for(unsigned i=0;i<NAV_CELLS;i++)nav_map[i]=junction_rows[i/64][i%64]=='2'?20:junction_rows[i/64][i%64]=='1'?-10:0;
+ nav_start(junction,2.45f,1.75f,100);
+ nav_step(junction,100,NAV_OUTBOUND_MAX_MPS);
+ test_result[71]=!nav_status.lookahead_valid || nav_status.lookahead_y<junction.y+.24f;
  test_done=0x50415353;
 }
