@@ -572,7 +572,7 @@ static void control_task(void *arg){
  float speed_sum_l=0,speed_sum_r=0,vl_filtered=0,vr_filtered=0,applied_l=0,applied_r=0;
  Point goal={0};uint32_t seen_correction=0,key_previous=0,key_count=0,key_sent=0;uint32_t seen_path_epoch=0;bool have=false;PID l={0},r={0},heading={0};float stall_l=0,stall_r=0;uint32_t nav_start=0;
  uint32_t turn_stable_since=0,airborne_last_tick=0;
- bool airborne_recent=false;
+ bool airborne_recent=false,launch_pending=true;
  for(;;){observed(0);uint32_t begin=us(),now=osKernelGetTickCount();float dt=(now-previous)*0.001f;if(dt<=0)dt=.01f;previous=now;
   int32_t nl,nr;board_encoder_snapshot(&nl,&nr);
   float dl=LEFT_ENCODER_SIGN*(int32_t)((uint32_t)nl-(uint32_t)oldl)*2*PI*WHEEL_RADIUS_M/ENCODER_COUNTS_PER_REV;
@@ -657,7 +657,7 @@ static void control_task(void *arg){
    }osMutexRelease(nav_mutex);
   }
   bool autonomous=auto_mode&&armed&&auto_epoch==stop_epoch;
-  if(!autonomous){left_start.direction=0;right_start.direction=0;}
+  if(!autonomous){launch_pending=true;left_start.direction=0;right_start.direction=0;}
   bool bench=bench_until&&armed&&bench_epoch==stop_epoch;
   BenchMode mode=bench_mode;
   float turn_rate=0;
@@ -710,6 +710,7 @@ static void control_task(void *arg){
    }
    if(lidar_error_epoch!=lidar_good_epoch||(autonomous&&m.lidar_epoch!=lidar_error_epoch))v=w=0;
    float left=v-w*WHEEL_BASE_M/2,right=v+w*WHEEL_BASE_M/2;
+   if(autonomous)sync_launch(&launch_pending,s.vl,s.vr,&left,&right);
    s.target_l=left;s.target_r=right;
    if(left==0.0f && right==0.0f){
     left_start.direction=0;right_start.direction=0;

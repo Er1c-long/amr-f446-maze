@@ -30,8 +30,8 @@ static inline int course_distance(int a, int b){
  return (dx<0?-dx:dx)+(dy<0?-dy:dy);
 }
 
-static inline unsigned course_path_with_edges(int start, int end, float heading, uint8_t path[25],
-                                   bool (*edge_open)(int,int)){
+static inline unsigned course_path_weighted(int start, int end, float heading, uint8_t path[25],
+                                   bool (*edge_open)(int,int),float (*extra_cost)(int,int)){
  if(start<0 || start>=25 || end<0 || end>=25 || start==end || !isfinite(heading))return 0;
  const int steps[4]={1,5,-1,-5};
  const float quarter=1.57079633f;
@@ -45,7 +45,7 @@ static inline unsigned course_path_with_edges(int start, int end, float heading,
   if(!edge_open(start,next))continue;
   int state=4*next+dir;
   float angle=fabsf(remainderf(dir*quarter-heading,4*quarter));
-  elapsed[state]=travel+angle/NAV_OUTBOUND_MAX_OMEGA;
+  elapsed[state]=travel+angle/NAV_OUTBOUND_MAX_OMEGA+(extra_cost?extra_cost(start,next):0);
   parent[state]=-1;
  }
  for(;;){
@@ -76,13 +76,16 @@ static inline unsigned course_path_with_edges(int start, int end, float heading,
    int state=4*next+dir;
    int turns=(dir-best%4+4)%4;
    if(turns==3)turns=1;
-   float cost=elapsed[best]+travel+turns*quarter/NAV_OUTBOUND_MAX_OMEGA;
+   float cost=elapsed[best]+travel+turns*quarter/NAV_OUTBOUND_MAX_OMEGA+(extra_cost?extra_cost(here,next):0);
    if(cost<elapsed[state]){
     elapsed[state]=cost;
     parent[state]=(int8_t)best;
    }
   }
  }
+}
+static inline unsigned course_path_with_edges(int start,int end,float heading,uint8_t path[25],bool (*edge_open)(int,int)){
+ return course_path_weighted(start,end,heading,path,edge_open,0);
 }
 static inline unsigned course_path(int start,int end,float heading,uint8_t path[25]){
  return course_path_with_edges(start,end,heading,path,course_edge);

@@ -1,7 +1,7 @@
 #include <stdio.h>
 #include <stdint.h>
 
-extern volatile uint32_t test_result[90];
+extern volatile uint32_t test_result[95];
 extern volatile uint32_t test_done;
 void run_tests(void);
 
@@ -9,12 +9,12 @@ int main(void)
 {
     run_tests();
     unsigned failed = 0;
-    for (unsigned check = 0; check < 90; ++check) {
+    for (unsigned check = 0; check < 95; ++check) {
         if (test_result[check]) {
             printf("Failed check %u: %u\n", check, (unsigned)test_result[check]);
             ++failed;
         }
     }
-    printf("%u/90 checks passed on host GCC\n", 90 - failed);
+    printf("%u/95 checks passed on host GCC\n", 95 - failed);
     return (test_done == 0x50415353 && failed == 0) ? 0 : 1;
 }

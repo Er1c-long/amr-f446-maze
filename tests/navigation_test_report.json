@@ -1,6 +1,6 @@
 {
   "completed": true,
-  "navigation_checks": 90,
+  "navigation_checks": 95,
   "failed": [],
   "replay_columns": [
     "final_state",
@@ -16,7 +16,7 @@
       0
     ],
     "second_start": [
-      1,
+      2,
       4,
       0,
       30
@@ -60,8 +60,8 @@
     "sample_cell_occupied": 0
   },
   "left_start_replay": {
-    "moving_first_3s": 0,
-    "moving": 60,
+    "moving_first_3s": 30,
+    "moving": 95,
     "total": 170
   },
   "hardware_validated": false

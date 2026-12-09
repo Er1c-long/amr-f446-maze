@@ -33,7 +33,7 @@ static inline float maze_start_duty(WheelStart *state, uint32_t now,
     /* If a slow manoeuvre still has no encoder motion, give that wheel
        one bounded breakaway ramp. A change from arc to pivot in the same
        direction shares the window. Release the extra effort on motion. */
-    if (fabsf(target) <= .10f && fabsf(speed) < .003f &&
+    if (fabsf(target) <= .12f && fabsf(speed) < .003f &&
         elapsed < LOW_SPEED_ASSIST_END_MS) {
         float ramp = fminf(1.0f, fmaxf(0.0f, (float)elapsed - LOW_SPEED_ASSIST_DELAY_MS) /
                                  (LOW_SPEED_ASSIST_FULL_MS - LOW_SPEED_ASSIST_DELAY_MS));
@@ -43,6 +43,23 @@ static inline float maze_start_duty(WheelStart *state, uint32_t now,
     }
     if (floor_duty == 0.0f) return duty;
     return direction * fmaxf(direction * duty, floor_duty);
+}
+/* Keep a straight departure proportional while the slower encoder catches
+   up. Latch completion so a subsequent bend never re-enters this ramp. */
+static inline void sync_launch(bool *pending, float vl, float vr, float *left, float *right)
+{
+    if (!*pending || (*left == 0 && *right == 0)) return;
+    float peak = fmaxf(fabsf(*left), fabsf(*right));
+    float slower = fminf(copysignf(1.f,*left)*vl, copysignf(1.f,*right)*vr);
+    if (*left * *right <= 0 || fabsf(*left - *right) > .18f * peak || slower >= .10f) {
+        *pending = false;
+        return;
+    }
+    float cap = .105f + fmaxf(0.f, slower);
+    if (peak > cap) {
+        *left *= cap / peak;
+        *right *= cap / peak;
+    }
 }
 /* Release excess drive faster when encoder speed leads the target.
    The extra slew allowance only removes duty in the direction of motion. */

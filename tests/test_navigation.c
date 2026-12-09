@@ -17,7 +17,7 @@
 #include "corridor_4_0.inc"
 #include "interior_wall_scan.inc"
 #include "wheel_start.h"
-volatile uint32_t test_result[90];
+volatile uint32_t test_result[95];
 volatile float test_values[16];
 volatile uint32_t test_done;
 static NavScan scan;
@@ -571,7 +571,8 @@ void run_tests(void){
  /* Cold start toward the east with realistic angular lag. Count heading
     overshoot and require the controller to leave the turn and translate. */
  nav_reset_maze();NavPose launch=origin;float rate=0,min_heading=PI;
- nav_start(launch,2.45f,1.75f,100);
+ /* Use an explicitly eastern goal to exercise departure yaw without a layout prior. */
+ nav_start(launch,2.45f,launch.y,100);
  for(unsigned tick=100;tick<3100;tick+=100){
   room(launch,launch,tick,false);
   nav_step(launch,tick,NAV_OUTBOUND_MAX_MPS);
@@ -750,5 +751,52 @@ void run_tests(void){
   duty=wheel_duty_step(sign*.02f,-sign*.4f,sign*.4f,-sign*.1f,.10f,true);
   test_result[89]|=fabsf(duty)>.101f;
  }
+ /* Logged +105/-105 pivot and 95 -> 190 mm/s straight departure. */
+ WheelStart pivot_start={0};
+ maze_start_duty(&pivot_start,100,-.105f,0,0,1);
+ test_result[90]=maze_start_duty(&pivot_start,650,-.105f,0,0,1)>-.51f;
+ bool pending=true;float left=.190f,right=.189f;
+ sync_launch(&pending,.010f,0,&left,&right);
+ test_result[91]=!pending || fabsf(left-.105f)>.0001f || fabsf(left/right-.190f/.189f)>.001f;
+ left=right=.33f;sync_launch(&pending,.12f,.11f,&left,&right);
+ test_result[91]|=pending || left!=.33f || right!=.33f;
+ pending=true;left=.105f;right=-left;sync_launch(&pending,0,0,&left,&right);
+ test_result[91]|=pending || left!=.105f || right!=-.105f;
+ /* Repeated close observations establish a panel. Distant returns in
+    the same directions must not wipe it; a real nearby opening can. */
+ nav_reset_maze();
+ NavScan fixed={.pose={.35f,1.05f,0}};
+ for(int a=140;a<=220;a++)
+  fixed.mm[a]=(uint16_t)lroundf(325.f/cosf((180-a)*PI/180));
+ for(unsigned i=1;i<=12;i++){fixed.tick=100*i;nav_scan(&fixed,false);}
+ int panel_cell=22*NAV_W+17;
+ test_result[92]=nav_map[panel_cell]<8;
+ for(int a=140;a<=220;a++)fixed.mm[a]=5000;
+ /* Maintain enough in-range side returns for a valid scan. */
+ for(int a=0;a<100;a++)fixed.mm[a]=400;
+ for(unsigned i=13;i<=45;i++){fixed.tick=100*i;nav_scan(&fixed,false);}
+ test_result[92]|=nav_map[panel_cell]<8;
+ for(int a=140;a<=220;a++)fixed.mm[a]=800;
+ for(unsigned i=46;i<=90;i++){fixed.tick=100*i;nav_scan(&fixed,false);}
+ test_result[92]|=nav_map[panel_cell]>=8;
+ /* Do not pivot on a sliding chassis, then allow the same turn at rest. */
+ uturn=(NavPose){1.05f,1.05f,PI/2};
+ nav_reset_maze();nav_start(uturn,1.05f,.35f,100);
+ room(uturn,uturn,100,false);memset(nav_map,-10,sizeof nav_map);
+ nav_step_measured(uturn,100,NAV_OUTBOUND_MAX_MPS,.32f);
+ test_result[93]=nav_status.v!=0 || nav_status.w!=0;
+ room(uturn,uturn,200,false);memset(nav_map,-10,sizeof nav_map);
+ nav_step_measured(uturn,200,NAV_OUTBOUND_MAX_MPS,.015f);
+ test_result[93]|=nav_status.w==0;
+ /* Keep the original diagonal destination as an unknown-map launch.
+    Either observed first corridor can serve this goal. */
+ nav_reset_maze();launch=origin;rate=0;
+ nav_start(launch,2.45f,1.75f,100);
+ for(unsigned tick=100;tick<3100;tick+=100){
+  room(launch,launch,tick,false);nav_step(launch,tick,NAV_OUTBOUND_MAX_MPS);
+  rate+=.35f*(nav_status.w-rate);launch.h+=rate*.1f;
+  launch.x+=nav_status.v*.1f*cosf(launch.h);launch.y+=nav_status.v*.1f*sinf(launch.h);
+ }
+ test_result[94]=hypotf(launch.x-origin.x,launch.y-origin.y)<.20f;
  test_done=0x50415353;
 }
